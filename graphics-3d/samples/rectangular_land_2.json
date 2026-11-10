@@ -1,0 +1,16 @@
+
+{
+    "land_id": "LAND_002",
+    "name": "Second Rectangular Test Land",
+    "coordinate_system": "local_meters",
+    "units": "meters",
+    "boundary": [
+        [0, 0],
+        [30, 0],
+        [30, 15],
+        [0, 15],
+        [0, 0]
+    ],
+    "expected_area": 450,
+    "expected_perimeter": 90
+}
