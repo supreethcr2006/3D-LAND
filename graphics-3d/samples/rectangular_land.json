@@ -1,0 +1,15 @@
+{
+    "land_id": "LAND_001",
+    "name": "Rectangular Test Land",
+    "coordinate_system": "local_meters",
+    "units": "meters",
+    "boundary": [
+        [0, 0],
+        [20, 0],
+        [20, 10],
+        [0, 10],
+        [0, 0]
+    ],
+    "expected_area": 200,
+    "expected_perimeter": 60
+}

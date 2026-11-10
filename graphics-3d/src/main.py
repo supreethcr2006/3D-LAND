@@ -1,0 +1,58 @@
+
+from pathlib import Path
+
+from coordinate_utils import load_land_data
+from land_model import create_3d_land, export_3d_land
+
+
+# Project directories
+BASE_DIR = Path(__file__).resolve().parent.parent
+SAMPLES_DIR = BASE_DIR / "samples"
+OUTPUT_DIR = BASE_DIR / "output"
+
+THICKNESS = 0.5
+
+
+def generate_land_model(input_filename):
+    input_file = SAMPLES_DIR / input_filename
+
+    land = load_land_data(input_file)
+
+    print("\nLANDGEN 3D - BASIC GRAPHICS MODULE")
+    print("----------------------------------")
+
+    print(f"Land ID: {land['land_id']}")
+    print(f"Land Name: {land['name']}")
+    print(f"Area: {land['area']} square metres")
+    print(f"Perimeter: {land['perimeter']} metres")
+    print(f"Boundary: {land['bounds']}")
+
+    # Check expected area and perimeter if provided
+    if "expected_area" in land:
+        assert abs(land["area"] - land["expected_area"]) < 0.001
+
+    if "expected_perimeter" in land:
+        assert abs(land["perimeter"] - land["expected_perimeter"]) < 0.001
+
+    # Generate 3D model
+    mesh = create_3d_land(
+        land["polygon"],
+        thickness=THICKNESS
+    )
+
+    print("\n3D model generated successfully.")
+
+    # Export using a separate filename
+    output_file = OUTPUT_DIR / f"{land['land_id'].lower()}_model.glb"
+    export_3d_land(mesh, output_file)
+
+    print("\n3D model details:")
+    print(f"Vertices: {len(mesh.vertices)}")
+    print(f"Faces: {len(mesh.faces)}")
+    print(f"Volume: {mesh.volume} cubic metres")
+
+    print("\nMODEL GENERATION COMPLETED!")
+
+
+if __name__ == "__main__":
+    generate_land_model("irregular_land.json")

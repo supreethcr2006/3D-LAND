@@ -1,0 +1,14 @@
+{
+    "land_id": "LAND_003",
+    "name": "Irregular Test Land",
+    "coordinate_system": "local_meters",
+    "units": "meters",
+    "boundary": [
+        [0, 0],
+        [20, 0],
+        [18, 12],
+        [10, 16],
+        [0, 10],
+        [0, 0]
+    ]
+}
