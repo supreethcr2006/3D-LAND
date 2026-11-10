@@ -48,11 +48,29 @@ class BoundaryRequest(BaseModel):
 
 class BoundaryValidationResult(BaseModel):
     area: float = Field(
-        description="Planar area in the square units of the input coordinates (square degrees for EPSG:4326)."
+        description="Land area in square metres."
     )
+
     perimeter: float = Field(
-        description="Planar perimeter in the input coordinate units (degrees for EPSG:4326)."
+        description="Land perimeter in metres."
     )
+
     bounding_box: list[float] = Field(
-        description="Bounding box [min_longitude, min_latitude, max_longitude, max_latitude]."
+        description="Local metre-based bounding box [min_x, min_y, max_x, max_y]."
+    )
+
+    coordinate_system: Literal["local_meters"] = Field(
+        description="Coordinate system of the converted land boundary."
+    )
+
+    units: Literal["meters"] = Field(
+        description="Measurement units."
+    )
+
+    local_coordinates: list[list[float]] = Field(
+        description="Land boundary coordinates converted into local metres."
+    )
+
+    boundary: list[list[float]] = Field(
+        description="Land boundary in local metres, compatible with the 3D graphics module."
     )
