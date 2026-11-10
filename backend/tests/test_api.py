@@ -7,7 +7,25 @@ from app.main import app
 
 
 client = TestClient(app)
-RECTANGLE = [[0, 0], [60, 0], [60, 40], [0, 40], [0, 0]]
+RECTANGLE = [
+    [0.0, 0.0],
+    [60 / 111319.49, 0.0],
+    [60 / 111319.49, 40 / 110574],
+    [0.0, 40 / 110574],
+    [0.0, 0.0],
+]
+RECTANGLE_CSV = "longitude,latitude\n" + "".join(
+    f"{longitude},{latitude}\n" for longitude, latitude in RECTANGLE
+)
+
+
+def assert_metric_response(result):
+    assert result["area"] == pytest.approx(2400.0, rel=1e-4)
+    assert result["perimeter"] == pytest.approx(200.0, rel=1e-4)
+    assert result["bounding_box"] == pytest.approx([0.0, 0.0, 60.0, 40.0], abs=0.01)
+    assert result["coordinate_system"] == "local_meters"
+    assert result["units"] == "meters"
+    assert result["local_coordinates"] == result["boundary"]
 
 
 def test_root_identifies_backend():
@@ -61,11 +79,7 @@ def test_cors_does_not_allow_unconfigured_origin():
 def test_valid_boundary_returns_metrics():
     response = client.post("/api/v1/boundaries/validate", json={"coordinates": RECTANGLE})
     assert response.status_code == 200
-    assert response.json() == {
-        "area": 2400.0,
-        "perimeter": 200.0,
-        "bounding_box": [0.0, 0.0, 60.0, 40.0],
-    }
+    assert_metric_response(response.json())
 
 
 def test_valid_boundary_accepts_supported_crs_metadata():
@@ -163,20 +177,16 @@ def test_out_of_range_geographic_coordinates_return_422(coordinates):
 def test_upload_valid_csv_with_header_returns_boundary_metrics():
     response = client.post(
         "/api/v1/boundaries/upload",
-        files={"file": ("boundary.csv", "longitude,latitude\n0,0\n60,0\n60,40\n0,40\n0,0\n")},
+        files={"file": ("boundary.csv", RECTANGLE_CSV)},
     )
     assert response.status_code == 200
-    assert response.json() == {
-        "area": 2400.0,
-        "perimeter": 200.0,
-        "bounding_box": [0.0, 0.0, 60.0, 40.0],
-    }
+    assert_metric_response(response.json())
 
 
 def test_upload_valid_csv_without_header_returns_boundary_metrics():
     response = client.post(
         "/api/v1/boundaries/upload",
-        files={"file": ("boundary.csv", "0,0\n60,0\n60,40\n0,40\n0,0\n")},
+        files={"file": ("boundary.csv", RECTANGLE_CSV.removeprefix("longitude,latitude\n"))},
     )
     assert response.status_code == 200
 

@@ -1,4 +1,5 @@
 
+import argparse
 from pathlib import Path
 
 from coordinate_utils import load_land_data
@@ -13,8 +14,10 @@ OUTPUT_DIR = BASE_DIR / "output"
 THICKNESS = 0.5
 
 
-def generate_land_model(input_filename):
-    input_file = SAMPLES_DIR / input_filename
+def generate_land_model(input_filename, output_filename=None):
+    input_file = Path(input_filename)
+    if not input_file.is_absolute():
+        input_file = SAMPLES_DIR / input_file
 
     land = load_land_data(input_file)
 
@@ -43,7 +46,11 @@ def generate_land_model(input_filename):
     print("\n3D model generated successfully.")
 
     # Export using a separate filename
-    output_file = OUTPUT_DIR / f"{land['land_id'].lower()}_model.glb"
+    output_file = (
+        Path(output_filename)
+        if output_filename is not None
+        else OUTPUT_DIR / f"{land['land_id'].lower()}_model.glb"
+    )
     export_3d_land(mesh, output_file)
 
     print("\n3D model details:")
@@ -52,7 +59,19 @@ def generate_land_model(input_filename):
     print(f"Volume: {mesh.volume} cubic metres")
 
     print("\nMODEL GENERATION COMPLETED!")
+    return output_file
 
 
 if __name__ == "__main__":
-    generate_land_model("irregular_land.json")
+    parser = argparse.ArgumentParser(description="Generate a 3D land model.")
+    parser.add_argument(
+        "--input-json",
+        default="backend_land.json",
+        help="Land boundary JSON path (defaults to the sample directory).",
+    )
+    parser.add_argument(
+        "--output-glb",
+        help="Output GLB path (defaults to the output directory).",
+    )
+    arguments = parser.parse_args()
+    generate_land_model(arguments.input_json, arguments.output_glb)

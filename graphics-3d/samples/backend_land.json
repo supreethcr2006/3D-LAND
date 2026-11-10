@@ -1,0 +1,14 @@
+
+{
+  "land_id": "LAND_BACKEND_001",
+  "name": "Backend Test Land",
+  "coordinate_system": "local_meters",
+  "units": "meters",
+  "boundary": [
+    [0.0, 0.0],
+    [10.8528026594, 0.0000004228],
+    [10.8528000729, 11.0629643554],
+    [0.0000017242, 11.0629639326],
+    [0.0, 0.0]
+  ]
+}

@@ -3,19 +3,31 @@ import pytest
 from app.geometry import validate_boundary
 
 
-RECTANGLE = [(0, 0), (60, 0), (60, 40), (0, 40), (0, 0)]
+RECTANGLE = [
+    (0.0, 0.0),
+    (60 / 111319.49, 0.0),
+    (60 / 111319.49, 40 / 110574),
+    (0.0, 40 / 110574),
+    (0.0, 0.0),
+]
 
 
 def test_calculates_area():
-    assert validate_boundary(RECTANGLE)["area"] == 2400.0
+    assert validate_boundary(RECTANGLE)["area"] == pytest.approx(2400.0, rel=1e-4)
 
 
 def test_calculates_perimeter():
-    assert validate_boundary(RECTANGLE)["perimeter"] == 200.0
+    assert validate_boundary(RECTANGLE)["perimeter"] == pytest.approx(
+        200.0,
+        rel=1e-4,
+    )
 
 
 def test_calculates_bounding_box():
-    assert validate_boundary(RECTANGLE)["bounding_box"] == [0.0, 0.0, 60.0, 40.0]
+    assert validate_boundary(RECTANGLE)["bounding_box"] == pytest.approx(
+        [0.0, 0.0, 60.0, 40.0],
+        abs=0.01,
+    )
 
 
 @pytest.mark.parametrize("coordinates", [[], [(0, 0)] * 4, [(0, 0), (1, 1), (2, 2), (0, 0)]])

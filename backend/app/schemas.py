@@ -74,3 +74,24 @@ class BoundaryValidationResult(BaseModel):
     boundary: list[list[float]] = Field(
         description="Land boundary in local metres, compatible with the 3D graphics module."
     )
+
+
+class LandGenerationRequest(BoundaryRequest):
+    land_id: str | None = Field(
+        default=None,
+        description="Optional unique land identifier; one is generated when omitted.",
+    )
+    name: str = Field(
+        default="Land Parcel",
+        min_length=1,
+        max_length=200,
+        description="Display name for the land parcel.",
+    )
+
+
+class LandGenerationResult(BoundaryValidationResult):
+    land_id: str = Field(description="Unique identifier used for generated files.")
+    name: str = Field(description="Display name for the land parcel.")
+    model_download_url: str = Field(
+        description="API endpoint from which the generated GLB model can be downloaded."
+    )
