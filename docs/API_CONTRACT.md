@@ -1,0 +1,269 @@
+# 3D-LAND API Contract
+
+This document describes the seven routes implemented by the FastAPI backend
+(`backend/app/main.py`) and the data exchanged with the geometry and graphics
+modules. The examples below are **illustrative only**: measurements,
+coordinates, generated identifiers, and download URLs depend on the submitted
+boundary and runtime environment.
+
+## Endpoints
+
+| Method | Path | Request | Success |
+| --- | --- | --- | --- |
+| `GET` | `/` | None | `200`, backend identification JSON |
+| `GET` | `/health` | None | `200`, health JSON |
+| `POST` | `/api/v1/boundaries/validate` | JSON `BoundaryRequest` | `200`, `BoundaryValidationResult` JSON |
+| `POST` | `/api/v1/boundaries/upload` | Multipart form with `file` | `200`, `BoundaryValidationResult` JSON |
+| `POST` | `/api/v1/lands` | JSON `LandGenerationRequest` | `200`, `LandGenerationResult` JSON |
+| `POST` | `/api/v1/lands/upload` | Multipart form with `file`, optional `land_id` and `name` | `200`, `LandGenerationResult` JSON |
+| `GET` | `/api/v1/lands/{land_id}/model` | Land ID in the path | `200`, binary GLB file |
+
+The route list above is the complete set of application routes documented
+here. FastAPI also provides its standard OpenAPI and interactive documentation
+routes.
+
+## Coordinate-array requests
+
+Both JSON POST endpoints accept the same boundary fields. A generation request
+can additionally include `land_id` and `name`.
+
+| Field | Type | Required | Default / constraints |
+| --- | --- | --- | --- |
+| `coordinates` | Array of two-number arrays | Yes | At least four `[longitude, latitude]` pairs. Values must be finite and within EPSG:4326 longitude (`-180` to `180`) and latitude (`-90` to `90`) ranges. |
+| `coordinate_system` | String | No | `"geographic"`; the only supported values are `"geographic"` and `"EPSG:4326"`. |
+| `crs` | String | No | `"EPSG:4326"`; no other CRS is supported. |
+| `land_id` | String or `null` | No; generation only | If omitted or `null`, the backend generates an ID. Otherwise it must start with a letter or digit and contain only letters, digits, hyphens, or underscores, up to 64 characters. It is normalized to lowercase. |
+| `name` | String | No; generation only | `"Land Parcel"`; 1–200 characters. |
+
+Extra JSON properties are rejected. The boundary must also form a valid,
+non-empty polygon with positive area. The backend passes the submitted points
+to its polygon geometry implementation.
+
+**Illustrative request for `POST /api/v1/boundaries/validate` or
+`POST /api/v1/lands`:**
+
+```json
+{
+  "coordinates": [
+    [-73.99, 40.75],
+    [-73.98, 40.75],
+    [-73.98, 40.76],
+    [-73.99, 40.76],
+    [-73.99, 40.75]
+  ],
+  "coordinate_system": "geographic",
+  "crs": "EPSG:4326",
+  "land_id": "north-lot-001",
+  "name": "North Lot"
+}
+```
+
+`land_id` and `name` are generation-only properties; omit them for boundary
+validation. The metadata properties are optional for either JSON request.
+
+## CSV uploads
+
+Upload routes use `multipart/form-data` with a required `file` part whose
+filename ends in `.csv` (case-insensitive). The file must be UTF-8 encoded; a
+UTF-8 BOM is accepted. Each CSV record must contain exactly two numeric
+columns, in `longitude,latitude` order. An optional first-row header is
+recognized when its two trimmed, case-insensitive values are exactly
+`longitude` and `latitude`. There is no separate requirement for a filename
+base name.
+
+**Illustrative CSV file content:**
+
+```csv
+longitude,latitude
+-73.99,40.75
+-73.98,40.75
+-73.98,40.76
+-73.99,40.76
+-73.99,40.75
+```
+
+`POST /api/v1/boundaries/upload` accepts only `file`.
+`POST /api/v1/lands/upload` also accepts optional text form fields `land_id`
+and `name`. Those fields follow the JSON generation constraints and defaults.
+The configured upload limit defaults to 10 MiB and can be changed with the
+positive integer environment variable `MAX_UPLOAD_SIZE_BYTES`.
+
+## Successful responses
+
+### Backend identification
+
+`GET /` returns:
+
+```json
+{
+  "message": "3D LAND backend is running."
+}
+```
+
+### Health
+
+`GET /health` returns:
+
+```json
+{
+  "status": "healthy"
+}
+```
+
+### Boundary validation
+
+Both boundary-validation endpoints (JSON and CSV upload) return
+`BoundaryValidationResult`:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `area` | Number | Polygon area in square metres. |
+| `perimeter` | Number | Polygon perimeter in metres. |
+| `bounding_box` | Array of four numbers | Local-metre `[min_x, min_y, max_x, max_y]`. |
+| `coordinate_system` | Literal string | `"local_meters"`. |
+| `units` | Literal string | `"meters"`. |
+| `local_coordinates` | Array of two-number arrays | Converted boundary coordinates in local metres. |
+| `boundary` | Array of two-number arrays | Same local-metre coordinates as `local_coordinates`, for graphics compatibility. |
+
+**Illustrative validation response** (example measurements and coordinates are
+not guaranteed for a given input):
+
+```json
+{
+  "area": 2400.0,
+  "perimeter": 200.0,
+  "bounding_box": [0.0, 0.0, 60.0, 40.0],
+  "coordinate_system": "local_meters",
+  "units": "meters",
+  "local_coordinates": [
+    [0.0, 0.0],
+    [60.0, 0.0],
+    [60.0, 40.0],
+    [0.0, 40.0],
+    [0.0, 0.0]
+  ],
+  "boundary": [
+    [0.0, 0.0],
+    [60.0, 0.0],
+    [60.0, 40.0],
+    [0.0, 40.0],
+    [0.0, 0.0]
+  ]
+}
+```
+
+### Land generation
+
+`POST /api/v1/lands` and `POST /api/v1/lands/upload` return all
+`BoundaryValidationResult` fields and these additional fields:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `land_id` | String | Resolved, lowercase ID used for generated files. If not supplied, a UUID hex string is generated. |
+| `name` | String | Display name. |
+| `model_download_url` | String | URL for the model-download endpoint. |
+
+**Illustrative generation response** (the URL is an example):
+
+```json
+{
+  "area": 2400.0,
+  "perimeter": 200.0,
+  "bounding_box": [0.0, 0.0, 60.0, 40.0],
+  "coordinate_system": "local_meters",
+  "units": "meters",
+  "local_coordinates": [
+    [0.0, 0.0],
+    [60.0, 0.0],
+    [60.0, 40.0],
+    [0.0, 40.0],
+    [0.0, 0.0]
+  ],
+  "boundary": [
+    [0.0, 0.0],
+    [60.0, 0.0],
+    [60.0, 40.0],
+    [0.0, 40.0],
+    [0.0, 0.0]
+  ],
+  "land_id": "north-lot-001",
+  "name": "North Lot",
+  "model_download_url": "http://localhost:8000/api/v1/lands/north-lot-001/model"
+}
+```
+
+### Model download
+
+`GET /api/v1/lands/{land_id}/model` returns the generated file, not JSON. Its
+media type is `model/gltf-binary`; its download filename is
+`{land_id}_model.glb`.
+
+## Errors and status codes
+
+Errors raised by the API use FastAPI's JSON `detail` format. Application
+`HTTPException`s have a string `detail`, for example
+`{"detail":"Survey file is empty."}`. Request/model validation errors use
+FastAPI's `422` validation-error detail structure (an array of validation
+items); its exact contents vary with the invalid input.
+
+| Status | When returned |
+| --- | --- |
+| `400 Bad Request` | An uploaded survey file is empty or contains only whitespace (a BOM alone is also empty); or a CORS preflight is rejected for an unconfigured origin. |
+| `404 Not Found` | The requested model is absent, or the path `land_id` is invalid. Response detail: `"Land model not found."` |
+| `409 Conflict` | A boundary JSON file or model already exists for the requested `land_id`; existing artifacts are not overwritten. |
+| `413 Content Too Large` | The uploaded file exceeds `MAX_UPLOAD_SIZE_BYTES`. |
+| `415 Unsupported Media Type` | The uploaded file has no filename or its filename does not end in `.csv`. |
+| `422 Unprocessable Entity` | Invalid/missing request fields, unsupported CRS metadata, malformed CSV or coordinates, invalid/out-of-range polygon geometry, or an invalid generation `land_id`. |
+| `500 Internal Server Error` | Graphics module setup, execution, timeout, output, or publishing failure. Custom graphics failures include a `detail` message; unexpected errors use FastAPI's generic internal-server response. |
+
+A missing required upload field also fails request validation with `422`.
+Malformed survey CSVs, invalid coordinate pairs, and invalid polygons are
+reported as `422`. A request from a browser origin not allowed by the CORS
+configuration receives a `400` on its preflight request; configured origins come from
+`FRONTEND_ORIGINS` (default `http://localhost:5173`).
+
+## Coordinates and geometry
+
+The API accepts input coordinate pairs as `[longitude, latitude]` in
+geographic EPSG:4326, using WGS 84. The backend validates geographic ranges
+and polygon validity, then uses a local Azimuthal Equidistant projection in
+metres on the WGS 84 datum. Its center longitude and latitude are the
+arithmetic means of the submitted longitude and latitude values,
+respectively. The backend shifts projected coordinates so the minimum X and
+Y are zero. Returned coordinates and bounding-box values are therefore local
+metres, while `area` is square metres and `perimeter` is metres. The output
+`boundary` is the same local-metre ring as `local_coordinates`.
+
+## Frontend, backend, geometry, and graphics flow
+
+The backend source establishes the API and the configured CORS origins; this
+repository snapshot does not contain a frontend client implementation. The
+frontend-to-backend interaction described here is therefore the contract for
+a client: send JSON or multipart requests to the routes above, consume their
+JSON results, and fetch the GLB at the returned `model_download_url`.
+
+The backend performs API parsing, request validation, and orchestration. Its
+geometry code validates the polygon and uses the coordinate-conversion code
+to produce local-metre boundary coordinates and measurements. Validation-only
+routes return those measurements without creating graphics files.
+
+For land-generation routes, the backend:
+
+1. Builds a JSON payload with exactly these properties: `land_id`, `name`,
+   `coordinate_system`, `units`, and `boundary`. `boundary` is populated from
+   the converted `local_coordinates`; the coordinate metadata is
+   `"local_meters"` and `"meters"`.
+2. Writes that JSON to `graphics-3d/samples/{land_id}.json`.
+3. Starts `graphics-3d/src/main.py` as a subprocess using the backend's Python
+   interpreter, passing `--input-json` with the JSON path and `--output-glb`
+   with a temporary GLB output path.
+4. The graphics module reads and validates the JSON file, constructs the
+   polygon, extrudes it into a 3D mesh, and exports the GLB to the supplied
+   output path.
+5. The backend checks that the process succeeded and produced a non-empty
+   file, publishes it as
+   `graphics-3d/output/{land_id}_model.glb`, and returns the generation JSON
+   including the API download URL.
+
+The graphics module is a local CLI subprocess, not a separate HTTP service.
+The API's model-download route serves the published GLB as a binary file.
