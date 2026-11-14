@@ -1,6 +1,7 @@
 
 import json
 from pathlib import Path
+import math
 
 import trimesh
 from shapely.geometry import Polygon
@@ -15,7 +16,7 @@ def load_layout_data(file_path):
     if not file_path.exists():
         raise FileNotFoundError(f"File not found: {file_path}")
 
-    with open(file_path, "r", encoding="utf-8") as file:
+    with open(file_path, "r", encoding="utf-8-sig") as file:
         data = json.load(file)
 
     if data.get("coordinate_system") != "local_meters":
@@ -110,12 +111,72 @@ def create_colored_mesh(polygon, height, color):
     return mesh
 
 
+def create_plot_boundary(polygon, height):
+    """Create raised boundary lines around a plot."""
+
+    line_width = 0.04
+    line_height = 0.03
+
+    boundary_color = [35, 35, 35, 255]
+
+    boundary_meshes = []
+
+    coordinates = list(polygon.exterior.coords)
+
+    for i in range(len(coordinates) - 1):
+
+        x1, y1 = coordinates[i]
+        x2, y2 = coordinates[i + 1]
+
+        dx = x2 - x1
+        dy = y2 - y1
+
+        length = math.sqrt(dx ** 2 + dy ** 2)
+
+        if length == 0:
+            continue
+
+        angle = math.atan2(dy, dx)
+
+        edge_mesh = trimesh.creation.box(
+            extents=[
+                length + line_width,
+                line_width,
+                line_height
+            ]
+        )
+
+        rotation = trimesh.transformations.rotation_matrix(
+            angle,
+            [0, 0, 1]
+        )
+
+        translation = trimesh.transformations.translation_matrix([
+            (x1 + x2) / 2,
+            (y1 + y2) / 2,
+            height + line_height / 2
+        ])
+
+        transform = translation @ rotation
+
+        edge_mesh.apply_transform(transform)
+
+        edge_mesh.visual.face_colors = boundary_color
+
+        boundary_meshes.append(edge_mesh)
+
+    if not boundary_meshes:
+        raise ValueError("Could not create plot boundary.")
+
+    return trimesh.util.concatenate(boundary_meshes)
+
+
 def generate_3d_layout(layout_data):
     """Generate a complete 3D layout containing plots and roads."""
 
     scene = trimesh.Scene()
 
-    # Generate individual plots
+    # Generate individual plots and their boundaries
     for plot in layout_data["plots"]:
 
         mesh = create_colored_mesh(
@@ -129,10 +190,23 @@ def generate_3d_layout(layout_data):
             geom_name=plot["plot_id"]
         )
 
+        # Generate visible boundary lines
+        boundary_mesh = create_plot_boundary(
+            plot["polygon"],
+            plot["height"]
+        )
+
+        scene.add_geometry(
+            boundary_mesh,
+            geom_name=f"{plot['plot_id']}_BOUNDARY"
+        )
+
         print(
             f"Generated {plot['plot_id']} - "
             f"Area: {plot['polygon'].area} m2"
         )
+
+        print(f"Generated boundary for {plot['plot_id']}")
 
     # Generate roads
     for road in layout_data["roads"]:
