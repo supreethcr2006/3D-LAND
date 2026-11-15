@@ -1,4 +1,5 @@
 
+import json
 import pytest
 from shapely.geometry import Polygon
 
@@ -7,6 +8,9 @@ from app.subdivision import (
     subdivide_irregular_land,
     validate_subdivision,
     subdivide_land_optimized,
+    subdivide_land_with_roads_and_setbacks,
+    regenerate_land_layout,
+    export_land_layout_json,
 )
 
 
@@ -513,3 +517,296 @@ def test_overlapping_road_and_setback_areas_are_not_double_counted():
 def test_road_and_setback_planner_rejects_missing_boundary():
     with pytest.raises(ValueError, match="boundary|Boundary|land|Land"):
         plan_roads_and_setbacks(None, road_width=2, setback_distance=1)
+
+
+@pytest.mark.parametrize(
+    "plot_width,plot_length,road_width,setback_distance",
+    [
+        pytest.param(5, 5, 2, 1, id="small-plots-narrow-road"),
+        pytest.param(6, 8, 4, 2, id="medium-plots-medium-road"),
+        pytest.param(10, 5, 6, 3, id="wide-road"),
+    ],
+)
+def test_road_aware_rectangular_subdivision_respects_buildable_geometry(
+    plot_width, plot_length, road_width, setback_distance
+):
+    boundary = [(0, 0), (40, 0), (40, 30), (0, 30)]
+    land = Polygon(boundary)
+    result = subdivide_land_with_roads_and_setbacks(
+        boundary, plot_width, plot_length, road_width, setback_distance
+    )
+    plots = [Polygon(plot["boundary"]) for plot in result["plots"]]
+    road = result["road_geometry"]
+    setback_zone = land.difference(land.buffer(-setback_distance))
+
+    assert result["total_plots"] == len(plots)
+    assert all(result["available_geometry"].covers(plot) for plot in plots)
+    assert all(plot.is_valid for plot in plots)
+    assert all(plot.area == pytest.approx(plot_width * plot_length) for plot in plots)
+    assert all(plot.intersection(road).area == pytest.approx(0) for plot in plots)
+    assert all(
+        plot.intersection(setback_zone).area == pytest.approx(0)
+        for plot in plots
+    )
+    for index, plot in enumerate(plots):
+        assert all(
+            plot.intersection(other).area == pytest.approx(0)
+            for other in plots[index + 1 :]
+        )
+    assert result["total_plot_area"] == pytest.approx(
+        sum(plot.area for plot in plots)
+    )
+    assert result["orientation"] in {"normal", "rotated"}
+    assert (result["plot_width"], result["plot_length"]) in {
+        (plot_width, plot_length),
+        (plot_length, plot_width),
+    }
+    for plot_data, plot in zip(result["plots"], plots):
+        min_x, min_y, max_x, max_y = plot.bounds
+        assert plot_data["plot_id"]
+        assert plot_data["area"] == pytest.approx(plot.area)
+        assert max_x - min_x == pytest.approx(plot_data["width"])
+        assert max_y - min_y == pytest.approx(plot_data["length"])
+    assert result["unused_area"] == pytest.approx(
+        result["buildable_area"] - result["total_plot_area"]
+    )
+    assert result["setback_only_area"] == pytest.approx(
+        setback_zone.difference(road).area
+    )
+    assert (
+        result["road_area"]
+        + result["setback_only_area"]
+        + result["buildable_area"]
+    ) == pytest.approx(land.area)
+
+
+def test_road_aware_subdivision_supports_concave_irregular_land():
+    boundary = [
+        (0, 0),
+        (30, 0),
+        (30, 10),
+        (18, 10),
+        (18, 20),
+        (0, 20),
+    ]
+    land = Polygon(boundary)
+    result = subdivide_land_with_roads_and_setbacks(
+        boundary, plot_width=3, plot_length=4, road_width=2, setback_distance=1
+    )
+
+    assert result["total_plots"] > 0
+    assert all(
+        result["available_geometry"].covers(Polygon(plot["boundary"]))
+        for plot in result["plots"]
+    )
+    assert result["land_area"] == pytest.approx(land.area)
+    assert (
+        result["road_area"]
+        + result["setback_only_area"]
+        + result["buildable_area"]
+    ) == pytest.approx(land.area)
+
+
+def test_road_aware_subdivision_handles_disconnected_buildable_regions():
+    boundary = [
+        (0, 0),
+        (8, 0),
+        (8, 4),
+        (12, 4),
+        (12, 0),
+        (20, 0),
+        (20, 10),
+        (12, 10),
+        (12, 6),
+        (8, 6),
+        (8, 10),
+        (0, 10),
+    ]
+    result = subdivide_land_with_roads_and_setbacks(
+        boundary, plot_width=2, plot_length=2, road_width=2, setback_distance=0
+    )
+    available = result["available_geometry"]
+    plots = [Polygon(plot["boundary"]) for plot in result["plots"]]
+
+    assert available.geom_type == "MultiPolygon"
+    assert len(available.geoms) > 1
+    assert result["total_plots"] > 0
+    assert all(available.covers(plot) for plot in plots)
+    assert all(plot.is_valid for plot in plots)
+    assert all(
+        first.intersection(second).area == pytest.approx(0)
+        for index, first in enumerate(plots)
+        for second in plots[index + 1 :]
+    )
+
+
+def test_road_aware_subdivision_returns_empty_layout_when_road_uses_all_land():
+    boundary = [(0, 0), (10, 0), (10, 10), (0, 10)]
+    result = subdivide_land_with_roads_and_setbacks(
+        boundary, plot_width=2, plot_length=2, road_width=20, setback_distance=0
+    )
+
+    assert result["available_geometry"].is_empty
+    assert result["total_plots"] == 0
+    assert result["plots"] == []
+    assert result["total_plot_area"] == 0
+    assert result["buildable_area"] == 0
+    assert result["unused_area"] == 0
+    assert result["road_area"] == pytest.approx(result["land_area"])
+
+
+def test_road_aware_subdivision_rejects_invalid_plot_dimensions():
+    boundary = [(0, 0), (10, 0), (10, 10), (0, 10)]
+    with pytest.raises(ValueError, match="Plot dimensions"):
+        subdivide_land_with_roads_and_setbacks(
+            boundary, plot_width=0, plot_length=2, road_width=2, setback_distance=1
+        )
+
+
+def test_regenerate_land_layout_returns_valid_fresh_layout():
+    boundary = [(0, 0), (40, 0), (40, 30), (0, 30)]
+    initial = regenerate_land_layout(
+        boundary, 5, 5, road_width=2, setback_distance=1, land_id="LAND_001"
+    )
+    updated = regenerate_land_layout(
+        boundary, 4, 6, road_width=4, setback_distance=2, land_id="LAND_001"
+    )
+
+    assert initial["validation"]["is_valid"] is True
+    assert updated["validation"]["is_valid"] is True
+    assert initial["land_id"] == updated["land_id"] == "LAND_001"
+    assert (updated["requested_plot_width"], updated["requested_plot_length"]) == (4, 6)
+    assert updated["road_width"] == 4
+    assert updated["setback_distance"] == 2
+    assert updated["road_area"] != initial["road_area"]
+    assert updated["buildable_area"] != initial["buildable_area"]
+    assert updated["plots"] is not initial["plots"]
+    assert [plot["plot_id"] for plot in updated["plots"]] == [
+        f"PLOT_{index:03d}" for index in range(1, updated["total_plots"] + 1)
+    ]
+
+
+def test_multiple_regenerations_use_the_original_boundary_without_stale_plots():
+    boundary = [(0, 0), (30, 0), (30, 20), (0, 20)]
+    first = regenerate_land_layout(boundary, 5, 5, 2, 1)
+    second = regenerate_land_layout(boundary, 10, 5, 4, 2)
+    third = regenerate_land_layout(boundary, 3, 4, 1, 0.5)
+
+    for result in (first, second, third):
+        assert result["validation"]["is_valid"] is True
+        assert result["land_area"] == pytest.approx(600)
+        assert all(
+            Polygon(plot["boundary"]).is_valid for plot in result["plots"]
+        )
+    assert first["plots"] is not second["plots"]
+    assert second["plots"] is not third["plots"]
+    assert second["road_width"] == 4
+    assert third["road_width"] == 1
+    assert second["setback_distance"] == 2
+    assert third["setback_distance"] == 0.5
+
+
+@pytest.mark.parametrize(
+    "plot_width,plot_length,road_width,setback_distance",
+    [
+        (0, 5, 2, 1),
+        (5, -1, 2, 1),
+        (5, 5, 0, 1),
+        (5, 5, 2, -1),
+    ],
+)
+def test_regeneration_rejects_invalid_updated_dimensions_and_constraints(
+    plot_width, plot_length, road_width, setback_distance
+):
+    boundary = [(0, 0), (20, 0), (20, 20), (0, 20)]
+    with pytest.raises(ValueError):
+        regenerate_land_layout(
+            boundary, plot_width, plot_length, road_width, setback_distance
+        )
+
+
+@pytest.mark.parametrize(
+    "boundary",
+    [
+        None,
+        [],
+        [(0, 0), (10, 10), (0, 10), (10, 0)],
+        [(0, 0), (1, 1), (2, 2), (0, 0)],
+    ],
+)
+def test_regeneration_rejects_invalid_boundaries(boundary):
+    with pytest.raises(ValueError):
+        regenerate_land_layout(boundary, 2, 2, 1, 0)
+
+
+def test_json_export_is_valid_and_reconstructs_land_and_plot_polygons():
+    boundary = [(0, 0), (40, 0), (40, 30), (0, 30)]
+    layout = regenerate_land_layout(
+        boundary, 5, 5, road_width=2, setback_distance=1, land_id="LAND_002"
+    )
+
+    serialized = export_land_layout_json(boundary, layout)
+    document = json.loads(serialized)
+
+    assert document["schema_version"] == "1.0"
+    assert document["coordinate_system"] == "local_meters"
+    assert document["coordinate_order"] == "x_y"
+    assert document["units"] == "meters"
+    assert document["land_id"] == "LAND_002"
+    assert Polygon(document["boundary"]).is_valid
+    assert Polygon(document["boundary"]).area == pytest.approx(layout["land_area"])
+    assert document["road"]["geometry"]["type"] == layout["road_geometry"].geom_type
+    assert document["setbacks"]["geometry"]["type"] in {
+        "Polygon",
+        "MultiPolygon",
+        "GeometryCollection",
+    }
+    assert document["total_plots"] == len(document["plots"])
+    assert document["total_plot_area"] == pytest.approx(layout["total_plot_area"])
+    assert document["unused_area"] == pytest.approx(layout["unused_area"])
+    assert document["utilization_percentage"] == pytest.approx(
+        layout["utilization_percentage"]
+    )
+    assert document["selected_orientation"] == layout["orientation"]
+    assert all(
+        Polygon(plot["boundary"]).is_valid
+        and Polygon(plot["boundary"]).area == pytest.approx(plot["area"])
+        for plot in document["plots"]
+    )
+
+
+def test_json_export_serializes_disconnected_buildable_regions():
+    boundary = [
+        (0, 0),
+        (8, 0),
+        (8, 4),
+        (12, 4),
+        (12, 0),
+        (20, 0),
+        (20, 10),
+        (12, 10),
+        (12, 6),
+        (8, 6),
+        (8, 10),
+        (0, 10),
+    ]
+    layout = regenerate_land_layout(boundary, 2, 2, road_width=2, setback_distance=0)
+
+    document = json.loads(export_land_layout_json(boundary, layout))
+
+    assert document["buildable_geometry"]["type"] == "MultiPolygon"
+    assert len(document["buildable_geometry"]["coordinates"]) > 1
+    assert all(Polygon(plot["boundary"]).is_valid for plot in document["plots"])
+
+
+def test_json_export_supports_empty_plot_layout():
+    boundary = [(0, 0), (10, 0), (10, 10), (0, 10)]
+    layout = regenerate_land_layout(boundary, 2, 2, road_width=20, setback_distance=0)
+
+    document = json.loads(export_land_layout_json(boundary, layout))
+
+    assert document["plots"] == []
+    assert document["total_plots"] == 0
+    assert document["total_plot_area"] == 0
+    assert document["unused_area"] == 0
+    assert document["buildable_area"] == 0
