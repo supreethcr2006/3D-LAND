@@ -167,6 +167,7 @@ def test_intersecting_roads_with_different_colors_merge():
         "ROAD_A",
         "ROAD_B",
     }
+
 def test_large_layout_generates_nineteen_objects():
     large_file = BASE_DIR / "samples" / "large_multi_plot_layout.json"
     layout = load_layout_data(large_file)
@@ -180,6 +181,29 @@ def test_large_layout_generates_nineteen_objects():
 
     road_names = [
         name for name in scene.geometry
+        if name.startswith("ROAD_NETWORK_")
+    ]
+
+    assert len(road_names) == 1
+
+
+def test_large_layout_glb_export_preserves_objects(tmp_path):
+    large_file = BASE_DIR / "samples" / "large_multi_plot_layout.json"
+
+    layout = load_layout_data(large_file)
+    scene = generate_3d_layout(layout)
+
+    output_file = tmp_path / "large_layout.glb"
+    export_layout(scene, output_file)
+
+    loaded_scene = trimesh.load(output_file)
+
+    assert output_file.exists()
+    assert len(loaded_scene.geometry) == 19
+    assert "PLOT_001" in loaded_scene.geometry
+
+    road_names = [
+        name for name in loaded_scene.geometry
         if name.startswith("ROAD_NETWORK_")
     ]
 
