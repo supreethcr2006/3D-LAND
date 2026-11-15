@@ -208,3 +208,34 @@ def test_large_layout_glb_export_preserves_objects(tmp_path):
     ]
 
     assert len(road_names) == 1
+
+def test_backend_json_loads_all_geometry():
+    backend_file = BASE_DIR / "samples" / "backend_land.json"
+    layout = load_layout_data(backend_file)
+
+    assert len(layout["plots"]) == 4
+    assert len(layout["roads"]) == 1
+    assert layout["land_polygon"].area == pytest.approx(144)
+    assert layout["roads"][0]["polygon"].area == pytest.approx(24)
+    assert layout["setbacks"]["polygon"].area == pytest.approx(40)
+    assert layout["buildable_polygon"].area == pytest.approx(80)
+
+
+def test_backend_layout_glb_export_preserves_all_objects(tmp_path):
+    backend_file = BASE_DIR / "samples" / "backend_land.json"
+    layout = load_layout_data(backend_file)
+    scene = generate_3d_layout(layout)
+
+    assert len(scene.geometry) == 12
+
+    output_file = tmp_path / "backend_land.glb"
+    export_layout(scene, output_file)
+
+    loaded_scene = trimesh.load(output_file, force="scene")
+
+    assert output_file.exists()
+    assert len(loaded_scene.geometry) == 12
+    assert "LAND_BASE" in loaded_scene.geometry
+    assert "SETBACK_ZONES" in loaded_scene.geometry
+    assert "BUILDABLE_AREAS" in loaded_scene.geometry
+    assert "ROAD_NETWORK_ROAD_BACKEND_1" in loaded_scene.geometry

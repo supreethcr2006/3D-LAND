@@ -1,4 +1,4 @@
-import json
+﻿import json
 import math
 import struct
 from pathlib import Path
@@ -9,39 +9,67 @@ from shapely.ops import unary_union
 
 
 def load_layout_data(file_path):
-    """Load and validate multi-plot layout JSON."""
+    """Load and validate existing and backend-generated layout JSON."""
     with open(file_path, "r", encoding="utf-8-sig") as file:
         data = json.load(file)
 
     if data.get("coordinate_system") != "local_meters":
         raise ValueError("Expected local_meters coordinates")
-
     if data.get("units") != "meters":
         raise ValueError("Expected meters as units")
-
     if not isinstance(data.get("plots"), list):
         raise ValueError("Plots must be provided as a list")
-
-    if not isinstance(data.get("roads", []), list):
-        raise ValueError("Roads must be provided as a list")
 
     for plot in data["plots"]:
         boundary = plot.get("boundary", plot.get("coordinates", []))
         if len(boundary) < 3:
             raise ValueError("Each plot must have at least 3 coordinates")
-
         polygon = Polygon(boundary)
         if not polygon.is_valid:
             polygon = polygon.buffer(0)
         if polygon.is_empty or polygon.area <= 0:
-            raise ValueError(
-                f"Invalid plot geometry: {plot.get('plot_id', plot.get('id'))}"
-            )
-
-        # Keep the Shapely geometry available to downstream processing/tests.
+            raise ValueError(f"Invalid plot geometry: {plot.get('plot_id')}")
         plot["polygon"] = polygon
 
-    for road in data.get("roads", []):
+    def parse_geometry(geometry, field_name):
+        if not isinstance(geometry, dict):
+            raise ValueError(f"{field_name} must be a GeoJSON geometry")
+
+        geometry_type = geometry.get("type")
+        coordinates = geometry.get("coordinates", [])
+
+        if geometry_type == "Polygon":
+            result = Polygon(coordinates[0], coordinates[1:])
+        elif geometry_type == "MultiPolygon":
+            result = MultiPolygon([
+                Polygon(poly[0], poly[1:])
+                for poly in coordinates
+            ])
+        else:
+            raise ValueError(f"Unsupported geometry type: {field_name}")
+
+        if not result.is_valid:
+            result = result.buffer(0)
+        if result.is_empty or result.area <= 0:
+            raise ValueError(f"Invalid geometry: {field_name}")
+        return result
+
+    roads = data.get("roads", [])
+    if not isinstance(roads, list):
+        raise ValueError("Roads must be provided as a list")
+
+    backend_road = data.get("road")
+    if backend_road:
+        road_geometry = parse_geometry(
+            backend_road.get("geometry"), "road.geometry"
+        )
+        roads.append({
+            "road_id": "ROAD_BACKEND",
+            "width_height": 0.08,
+            "polygon": road_geometry,
+        })
+
+    for road in roads:
         height = road.get("height", road.get("width_height", 0.08))
         if height <= 0:
             raise ValueError("Road height must be positive")
@@ -56,13 +84,38 @@ def load_layout_data(file_path):
         if not road_polygon.is_valid:
             road_polygon = road_polygon.buffer(0)
         if road_polygon.is_empty or road_polygon.area <= 0:
-            raise ValueError(
-                f"Invalid road geometry: {road.get('road_id', road.get('id'))}"
-            )
+            raise ValueError("Invalid road geometry")
+
         road["polygon"] = road_polygon
 
-    return data
+    data["roads"] = roads
 
+    setbacks = data.get("setbacks", {})
+    if setbacks.get("geometry"):
+        setbacks["polygon"] = parse_geometry(
+            setbacks["geometry"], "setbacks.geometry"
+        )
+    if setbacks.get("full_setback_zone_geometry"):
+        setbacks["full_polygon"] = parse_geometry(
+            setbacks["full_setback_zone_geometry"],
+            "setbacks.full_setback_zone_geometry"
+        )
+
+    if data.get("buildable_geometry"):
+        data["buildable_polygon"] = parse_geometry(
+            data["buildable_geometry"], "buildable_geometry"
+        )
+
+    land_boundary = data.get("land_boundary", data.get("boundary"))
+    if land_boundary:
+        land_polygon = Polygon(land_boundary)
+        if not land_polygon.is_valid:
+            land_polygon = land_polygon.buffer(0)
+        if land_polygon.is_empty or land_polygon.area <= 0:
+            raise ValueError("Invalid land boundary")
+        data["land_polygon"] = land_polygon
+
+    return data
 
 def create_colored_mesh(polygon, height, color):
     """Create an extruded plot mesh with distinct top, bottom and side colors."""
@@ -198,9 +251,60 @@ def create_road_network(roads):
 
 
 def generate_3d_layout(layout_data):
-    """Generate plots, plot boundaries and connected road networks."""
+    """Generate plots, roads, land base, setbacks and buildable areas."""
     scene = trimesh.Scene()
 
+    def create_region_mesh(geometry, height, color, z_offset):
+        if isinstance(geometry, Polygon):
+            components = [geometry]
+        else:
+            components = list(geometry.geoms)
+
+        meshes = []
+        for polygon in components:
+            if polygon.is_empty or polygon.area <= 0:
+                continue
+
+            mesh = trimesh.creation.extrude_polygon(polygon, height)
+            mesh.apply_translation([0, 0, z_offset])
+            mesh.visual.face_colors = color
+            meshes.append(mesh)
+
+        if not meshes:
+            return None
+
+        result = trimesh.util.concatenate(meshes)
+        result.metadata["units"] = "meters"
+        return result
+
+    # Land base.
+    land = layout_data.get("land_polygon")
+    if land is not None:
+        mesh = create_region_mesh(
+            land, 0.05, [90, 95, 100, 255], -0.05
+        )
+        if mesh is not None:
+            scene.add_geometry(mesh, geom_name="LAND_BASE")
+
+    # Setback zones.
+    setbacks = layout_data.get("setbacks", {}).get("polygon")
+    if setbacks is not None:
+        mesh = create_region_mesh(
+            setbacks, 0.025, [230, 145, 45, 255], 0.001
+        )
+        if mesh is not None:
+            scene.add_geometry(mesh, geom_name="SETBACK_ZONES")
+
+    # Buildable areas.
+    buildable = layout_data.get("buildable_polygon")
+    if buildable is not None:
+        mesh = create_region_mesh(
+            buildable, 0.01, [100, 175, 220, 255], 0.002
+        )
+        if mesh is not None:
+            scene.add_geometry(mesh, geom_name="BUILDABLE_AREAS")
+
+    # Individual plots and their boundaries.
     for plot in layout_data["plots"]:
         plot_id = plot.get("plot_id", plot.get("id"))
         polygon = plot.get("polygon")
@@ -224,6 +328,7 @@ def generate_3d_layout(layout_data):
         if boundary is not None:
             scene.add_geometry(boundary, geom_name=f"{plot_id}_BOUNDARY")
 
+    # Connected road networks.
     road_networks = create_road_network(layout_data.get("roads", []))
     for road_network in road_networks:
         scene.add_geometry(
@@ -232,7 +337,6 @@ def generate_3d_layout(layout_data):
         )
 
     return scene
-
 
 def add_glb_pbr_material(glb_file):
     """Add a neutral PBR material to boundary meshes only.
