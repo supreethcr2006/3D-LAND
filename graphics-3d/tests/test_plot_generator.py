@@ -136,3 +136,51 @@ def test_glb_preserves_multiple_face_colors(tmp_path):
 
     assert len(set(map(tuple, plot.visual.face_colors.tolist()))) > 1
     assert len(set(map(tuple, road.visual.face_colors.tolist()))) > 1
+
+def test_intersecting_roads_with_different_colors_merge():
+    from shapely.geometry import box
+
+    roads = [
+        {
+            "road_id": "ROAD_A",
+            "width_height": 0.08,
+            "color": [100, 100, 100, 255],
+            "polygon": box(0, 4, 10, 6),
+        },
+        {
+            "road_id": "ROAD_B",
+            "width_height": 0.08,
+            "color": [150, 150, 150, 255],
+            "polygon": box(4, 0, 6, 10),
+        },
+    ]
+
+    road_networks = create_road_network(roads)
+
+    assert len(road_networks) == 1
+
+    road_mesh = road_networks[0]["mesh"]
+
+    assert road_mesh.is_watertight
+    assert road_mesh.volume == pytest.approx(0.08 * 36)
+    assert set(road_mesh.metadata["road_ids"]) == {
+        "ROAD_A",
+        "ROAD_B",
+    }
+def test_large_layout_generates_nineteen_objects():
+    large_file = BASE_DIR / "samples" / "large_multi_plot_layout.json"
+    layout = load_layout_data(large_file)
+
+    assert len(layout["plots"]) == 9
+    assert len(layout["roads"]) == 4
+
+    scene = generate_3d_layout(layout)
+
+    assert len(scene.geometry) == 19
+
+    road_names = [
+        name for name in scene.geometry
+        if name.startswith("ROAD_NETWORK_")
+    ]
+
+    assert len(road_names) == 1

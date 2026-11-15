@@ -190,37 +190,47 @@ def create_plot_boundary(polygon, height):
 
 
 
+
 def create_road_network(roads):
-    """Merge intersecting roads into connected road networks with asphalt materials."""
+    """Merge intersecting roads at the same elevation into connected networks."""
 
     if not roads:
         return []
 
-    # Asphalt road material
     asphalt_color = [65, 65, 65, 255]
     road_edge_color = [95, 95, 95, 255]
 
-    # Group roads with matching heights and colors
+    # Group roads by elevation.
+    # Different input colors should not prevent road connections.
     road_groups = {}
 
     for road in roads:
-        key = (
-            road["width_height"],
-            tuple(road["color"])
-        )
-
-        road_groups.setdefault(key, []).append(road)
+        height = road["width_height"]
+        road_groups.setdefault(height, []).append(road)
 
     road_networks = []
 
-    for (height, color), group in road_groups.items():
+    for height, group in road_groups.items():
 
-        # Combine intersecting road polygons
-        merged_polygon = unary_union(
-            [road["polygon"] for road in group]
-        )
+        # Collect valid road polygons.
+        road_polygons = []
 
-        # Handle connected and disconnected road sections
+        for road in group:
+            polygon = road["polygon"]
+
+            if not polygon.is_valid:
+                polygon = polygon.buffer(0)
+
+            if not polygon.is_empty:
+                road_polygons.append(polygon)
+
+        if not road_polygons:
+            continue
+
+        # Merge intersecting and touching road polygons.
+        merged_polygon = unary_union(road_polygons)
+
+        # Separate disconnected road components.
         if isinstance(merged_polygon, Polygon):
             polygons = [merged_polygon]
 
@@ -242,7 +252,7 @@ def create_road_network(roads):
                 asphalt_color
             )
 
-            # Give road sides a slightly lighter appearance
+            # Apply lighter color to vertical road edges.
             face_colors = mesh.visual.face_colors.copy()
 
             for face_index, normal in enumerate(mesh.face_normals):
@@ -255,6 +265,7 @@ def create_road_network(roads):
             mesh.metadata["road_ids"] = [
                 road["road_id"] for road in group
             ]
+            mesh.metadata["connected_component"] = index
 
             road_networks.append({
                 "name": f"ROAD_NETWORK_{road_names}_{index}",
@@ -262,6 +273,7 @@ def create_road_network(roads):
             })
 
     return road_networks
+
 
 
 
@@ -321,13 +333,25 @@ def generate_3d_layout(layout_data):
     return scene
 
 
+
 def export_layout(scene, output_file):
-    """Export the complete 3D layout to GLB."""
+    """Export the complete 3D layout to GLB using Y-up coordinates."""
 
     output_file = Path(output_file)
     output_file.parent.mkdir(parents=True, exist_ok=True)
 
-    scene.export(output_file, file_type="glb")
+    # Copy the scene so the original Python geometry remains unchanged.
+    export_scene = scene.copy()
+
+    # Convert Z-up coordinates to glTF Y-up coordinates.
+    rotation = trimesh.transformations.rotation_matrix(
+        math.radians(-90),
+        [1, 0, 0]
+    )
+
+    export_scene.apply_transform(rotation)
+
+    export_scene.export(output_file, file_type="glb")
 
     print(f"\n3D layout exported successfully: {output_file}")
 
