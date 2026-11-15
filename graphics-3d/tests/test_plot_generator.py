@@ -1,5 +1,6 @@
 
 from pathlib import Path
+
 import pytest
 import trimesh
 
@@ -7,12 +8,13 @@ from src.plot_generator import (
     load_layout_data,
     generate_3d_layout,
     export_layout,
+    create_road_network,
 )
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-
 SAMPLE_FILE = BASE_DIR / "samples" / "multi_plot_layout.json"
+
 IRREGULAR_SAMPLE_FILE = (
     BASE_DIR / "samples" / "irregular_multi_plot_layout.json"
 )
@@ -37,24 +39,48 @@ def test_plot_heights_and_areas():
         assert plot["height"] == expected_height
 
 
-def test_generate_ten_3d_objects():
+def test_generate_nine_3d_objects():
     layout = load_layout_data(SAMPLE_FILE)
     scene = generate_3d_layout(layout)
 
-    assert len(scene.geometry) == 10
+    assert len(scene.geometry) == 9
+
+
+def test_connected_road_network():
+    layout = load_layout_data(SAMPLE_FILE)
+
+    road_networks = create_road_network(
+        layout["roads"]
+    )
+
+    assert len(road_networks) == 1
+
+    assert (
+        road_networks[0]["name"]
+        == "ROAD_NETWORK_ROAD_001_ROAD_002_1"
+    )
+
+    assert road_networks[0]["mesh"].is_watertight
+
 
 def test_export_glb(tmp_path):
     layout = load_layout_data(SAMPLE_FILE)
     scene = generate_3d_layout(layout)
 
     output_file = tmp_path / "test_layout.glb"
+
     export_layout(scene, output_file)
 
     assert output_file.exists()
 
     loaded_scene = trimesh.load(output_file)
 
-    assert len(loaded_scene.geometry) == 10
+    assert len(loaded_scene.geometry) == 9
+
+    assert (
+        "ROAD_NETWORK_ROAD_001_ROAD_002_1"
+        in loaded_scene.geometry
+    )
 
 
 def test_irregular_plot_area_and_height():
@@ -68,6 +94,7 @@ def test_irregular_plot_area_and_height():
 
 def test_irregular_plot_3d_mesh():
     layout = load_layout_data(IRREGULAR_SAMPLE_FILE)
+
     scene = generate_3d_layout(layout)
 
     mesh = scene.geometry["PLOT_001"]
@@ -75,3 +102,37 @@ def test_irregular_plot_3d_mesh():
     assert len(mesh.vertices) == 10
     assert len(mesh.faces) == 16
     assert mesh.volume == pytest.approx(46.0)
+
+def test_glb_preserves_plot_coordinates(tmp_path):
+    layout = load_layout_data(SAMPLE_FILE)
+    scene = generate_3d_layout(layout)
+
+    output_file = tmp_path / "coordinate_test.glb"
+    export_layout(scene, output_file)
+
+    loaded_scene = trimesh.load(output_file)
+
+    plot = loaded_scene.geometry["PLOT_001"]
+
+    assert plot.bounds[0][0] == pytest.approx(0)
+    assert plot.bounds[0][1] == pytest.approx(0)
+    assert plot.bounds[1][0] == pytest.approx(10)
+    assert plot.bounds[1][1] == pytest.approx(10)
+
+
+def test_glb_preserves_multiple_face_colors(tmp_path):
+    layout = load_layout_data(SAMPLE_FILE)
+    scene = generate_3d_layout(layout)
+
+    output_file = tmp_path / "material_test.glb"
+    export_layout(scene, output_file)
+
+    loaded_scene = trimesh.load(output_file)
+
+    plot = loaded_scene.geometry["PLOT_001"]
+    road = loaded_scene.geometry[
+        "ROAD_NETWORK_ROAD_001_ROAD_002_1"
+    ]
+
+    assert len(set(map(tuple, plot.visual.face_colors.tolist()))) > 1
+    assert len(set(map(tuple, road.visual.face_colors.tolist()))) > 1

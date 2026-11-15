@@ -4,7 +4,8 @@ from pathlib import Path
 import math
 
 import trimesh
-from shapely.geometry import Polygon
+from shapely.geometry import Polygon, MultiPolygon
+from shapely.ops import unary_union
 from shapely.validation import explain_validity
 
 
@@ -71,10 +72,18 @@ def load_layout_data(file_path):
             road.get("road_id", "ROAD")
         )
 
+        height = float(road.get("height", 0.08))
+
+        if height <= 0:
+            raise ValueError(
+                f"Road {road.get('road_id', 'ROAD')} "
+                "must have a positive height."
+            )
+
         validated_roads.append({
             "road_id": road.get("road_id", "ROAD"),
             "polygon": polygon,
-            "width_height": float(road.get("height", 0.08)),
+            "width_height": height,
             "color": road.get("color", [100, 100, 100, 255])
         })
 
@@ -85,8 +94,9 @@ def load_layout_data(file_path):
     }
 
 
+
 def create_colored_mesh(polygon, height, color):
-    """Extrude a polygon without changing its XY position."""
+    """Create a 3D plot mesh with improved surface materials."""
 
     if height <= 0:
         raise ValueError("Extrusion height must be positive.")
@@ -98,15 +108,23 @@ def create_colored_mesh(polygon, height, color):
 
     face_colors = []
 
+    top_color = color
+    bottom_color = [75, 75, 75, 255]
+    side_color = [145, 115, 85, 255]
+
     for normal in mesh.face_normals:
         if normal[2] > 0.9:
-            face_colors.append(color)
+            face_colors.append(top_color)
         elif normal[2] < -0.9:
-            face_colors.append([90, 90, 90, 255])
+            face_colors.append(bottom_color)
         else:
-            face_colors.append([120, 100, 75, 255])
+            face_colors.append(side_color)
 
     mesh.visual.face_colors = face_colors
+
+    mesh.metadata["material_type"] = "plot_surface"
+    mesh.metadata["top_color"] = top_color
+    mesh.metadata["side_color"] = side_color
 
     return mesh
 
@@ -171,6 +189,82 @@ def create_plot_boundary(polygon, height):
     return trimesh.util.concatenate(boundary_meshes)
 
 
+
+def create_road_network(roads):
+    """Merge intersecting roads into connected road networks with asphalt materials."""
+
+    if not roads:
+        return []
+
+    # Asphalt road material
+    asphalt_color = [65, 65, 65, 255]
+    road_edge_color = [95, 95, 95, 255]
+
+    # Group roads with matching heights and colors
+    road_groups = {}
+
+    for road in roads:
+        key = (
+            road["width_height"],
+            tuple(road["color"])
+        )
+
+        road_groups.setdefault(key, []).append(road)
+
+    road_networks = []
+
+    for (height, color), group in road_groups.items():
+
+        # Combine intersecting road polygons
+        merged_polygon = unary_union(
+            [road["polygon"] for road in group]
+        )
+
+        # Handle connected and disconnected road sections
+        if isinstance(merged_polygon, Polygon):
+            polygons = [merged_polygon]
+
+        elif isinstance(merged_polygon, MultiPolygon):
+            polygons = list(merged_polygon.geoms)
+
+        else:
+            continue
+
+        road_names = "_".join(
+            road["road_id"] for road in group
+        )
+
+        for index, polygon in enumerate(polygons, start=1):
+
+            mesh = create_colored_mesh(
+                polygon,
+                height,
+                asphalt_color
+            )
+
+            # Give road sides a slightly lighter appearance
+            face_colors = mesh.visual.face_colors.copy()
+
+            for face_index, normal in enumerate(mesh.face_normals):
+                if abs(normal[2]) < 0.9:
+                    face_colors[face_index] = road_edge_color
+
+            mesh.visual.face_colors = face_colors
+
+            mesh.metadata["material_type"] = "asphalt"
+            mesh.metadata["road_ids"] = [
+                road["road_id"] for road in group
+            ]
+
+            road_networks.append({
+                "name": f"ROAD_NETWORK_{road_names}_{index}",
+                "mesh": mesh
+            })
+
+    return road_networks
+
+
+
 def generate_3d_layout(layout_data):
     """Generate a complete 3D layout containing plots and roads."""
 
@@ -208,21 +302,21 @@ def generate_3d_layout(layout_data):
 
         print(f"Generated boundary for {plot['plot_id']}")
 
-    # Generate roads
-    for road in layout_data["roads"]:
+    # Generate connected road networks
+    road_networks = create_road_network(
+        layout_data["roads"]
+    )
 
-        mesh = create_colored_mesh(
-            road["polygon"],
-            road["width_height"],
-            road["color"]
-        )
+    for road_network in road_networks:
 
         scene.add_geometry(
-            mesh,
-            geom_name=road["road_id"]
+            road_network["mesh"],
+            geom_name=road_network["name"]
         )
 
-        print(f"Generated {road['road_id']}")
+        print(
+            f"Generated {road_network['name']}"
+        )
 
     return scene
 
