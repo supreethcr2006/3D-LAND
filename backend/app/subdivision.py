@@ -4,6 +4,58 @@ from shapely.geometry import Polygon, box
 from shapely.ops import unary_union
 
 
+def _validated_land(boundary: list[tuple[float, float]]) -> Polygon:
+    try:
+        points = list(boundary)
+    except TypeError as error:
+        raise ValueError("Invalid land boundary: expected coordinate pairs.") from error
+
+    if len(points) < 4:
+        raise ValueError("Boundary must contain at least four points.")
+
+    normalized_points = []
+    for point in points:
+        try:
+            point_length = len(point)
+        except TypeError as error:
+            raise ValueError(
+                "Invalid land boundary: each point must contain two numeric coordinates."
+            ) from error
+        if point_length != 2:
+            raise ValueError(
+                "Invalid land boundary: each point must contain two coordinates."
+            )
+        try:
+            x, y = float(point[0]), float(point[1])
+        except (IndexError, TypeError, ValueError, OverflowError) as error:
+            raise ValueError(
+                "Invalid land boundary: coordinates must be numeric."
+            ) from error
+
+        if not isfinite(x) or not isfinite(y):
+            raise ValueError("Invalid land boundary: coordinates must be finite.")
+        normalized_points.append((x, y))
+
+    vertices = (
+        normalized_points[:-1]
+        if normalized_points[0] == normalized_points[-1]
+        else normalized_points
+    )
+    if len(set(vertices)) != len(vertices):
+        raise ValueError("Invalid land boundary: duplicate points are not allowed.")
+
+    try:
+        land = Polygon(normalized_points)
+    except (TypeError, ValueError, IndexError, OverflowError) as error:
+        raise ValueError("Invalid land boundary geometry.") from error
+
+    if land.is_empty or not land.is_valid:
+        raise ValueError("Invalid land boundary.")
+    if land.area <= 0:
+        raise ValueError("Land area must be greater than zero.")
+    return land
+
+
 def subdivide_rectangular_land(
     boundary: list[tuple[float, float]],
     plot_width: float,
@@ -23,17 +75,7 @@ def subdivide_rectangular_land(
     if plot_width <= 0 or plot_length <= 0:
         raise ValueError("Plot dimensions must be greater than zero.")
 
-    # Validate land boundary
-    if len(boundary) < 4:
-        raise ValueError("Boundary must contain at least four points.")
-
-    land = Polygon(boundary)
-
-    if land.is_empty or not land.is_valid:
-        raise ValueError("Invalid land boundary.")
-
-    if land.area <= 0:
-        raise ValueError("Land area must be greater than zero.")
+    land = _validated_land(boundary)
 
     # This first algorithm supports axis-aligned rectangles only
     min_x, min_y, max_x, max_y = land.bounds
@@ -122,17 +164,7 @@ def subdivide_irregular_land(
     if plot_width <= 0 or plot_length <= 0:
         raise ValueError("Plot dimensions must be greater than zero.")
 
-    # Validate boundary
-    if len(boundary) < 4:
-        raise ValueError("Boundary must contain at least four points.")
-
-    land = Polygon(boundary)
-
-    if land.is_empty or not land.is_valid:
-        raise ValueError("Invalid land boundary.")
-
-    if land.area <= 0:
-        raise ValueError("Land area must be greater than zero.")
+    land = _validated_land(boundary)
 
     # Get land bounding box
     min_x, min_y, max_x, max_y = land.bounds
@@ -215,10 +247,7 @@ def validate_subdivision(
     if expected_width <= 0 or expected_length <= 0:
         raise ValueError("Expected dimensions must be greater than zero.")
 
-    land = Polygon(boundary)
-
-    if land.is_empty or not land.is_valid or land.area <= 0:
-        raise ValueError("Invalid land boundary.")
+    land = _validated_land(boundary)
 
     plot_polygons = []
     plot_ids = []
@@ -322,67 +351,6 @@ def plan_roads_and_setbacks(
     road_width: float,
     setback_distance: float,
 ) -> dict:
-    """
-    Calculate an internal road corridor and buildable land
-    after applying a setback from the land boundary.
-
-    The road is a horizontal strip through the centre of
-    the land's bounding box. This is an initial layout model.
-    """
-
-    if not isfinite(road_width) or not isfinite(setback_distance):
-        raise ValueError("Road width and setback must be finite.")
-
-    if road_width <= 0:
-        raise ValueError("Road width must be greater than zero.")
-
-    if setback_distance < 0:
-        raise ValueError("Setback cannot be negative.")
-
-    land = Polygon(boundary)
-
-    if land.is_empty or not land.is_valid or land.area <= 0:
-        raise ValueError("Invalid land boundary.")
-
-    min_x, min_y, max_x, max_y = land.bounds
-
-    # Apply setback inside the original land boundary
-    buildable_land = land.buffer(-setback_distance)
-
-    if buildable_land.is_empty:
-        raise ValueError("Setback leaves no buildable land.")
-
-    # Create a horizontal road through the bounding-box centre
-    centre_y = (min_y + max_y) / 2
-
-    road = box(
-        min_x,
-        centre_y - road_width / 2,
-        max_x,
-        centre_y + road_width / 2,
-    ).intersection(land)
-
-    road_area = float(road.area)
-
-    # Remove road area from buildable land
-    available_land = buildable_land.difference(road)
-
-    return {
-        "land_area": float(land.area),
-        "road_width": float(road_width),
-        "road_area": road_area,
-        "setback_distance": float(setback_distance),
-        "buildable_area": float(buildable_land.area),
-        "available_plot_area": float(available_land.area),
-        "road_geometry": road,
-        "available_geometry": available_land,
-    }
-
-def plan_roads_and_setbacks(
-    boundary: list[tuple[float, float]],
-    road_width: float,
-    setback_distance: float,
-) -> dict:
     """Calculate a basic internal road and setback layout."""
 
     if not isfinite(road_width) or not isfinite(setback_distance):
@@ -394,13 +362,7 @@ def plan_roads_and_setbacks(
     if setback_distance < 0:
         raise ValueError("Setback cannot be negative.")
 
-    if len(boundary) < 4:
-        raise ValueError("Boundary must contain at least four points.")
-
-    land = Polygon(boundary)
-
-    if land.is_empty or not land.is_valid or land.area <= 0:
-        raise ValueError("Invalid land boundary.")
+    land = _validated_land(boundary)
 
     min_x, min_y, max_x, max_y = land.bounds
 
@@ -433,6 +395,4 @@ def plan_roads_and_setbacks(
         "road_geometry": road,
         "available_geometry": available_land,
     }
-
-
 
