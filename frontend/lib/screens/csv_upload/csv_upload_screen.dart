@@ -19,6 +19,7 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
   String? validationMessage;
 
   List<Offset> points = [];
+  List<String> validationChecks = [];
 
   bool isValid = false;
   bool isLoading = false;
@@ -39,6 +40,7 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
         isLoading = true;
         selectedFileName = file.name;
         points = [];
+        validationChecks = [];
         validationMessage = null;
         isValid = false;
         landArea = 0;
@@ -95,6 +97,78 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
     return values;
   }
 
+  static const double _geometryEpsilon = 1e-9;
+
+  bool _samePoint(Offset a, Offset b) {
+    return (a.dx - b.dx).abs() <= _geometryEpsilon &&
+        (a.dy - b.dy).abs() <= _geometryEpsilon;
+  }
+
+  double _orientation(Offset a, Offset b, Offset c) {
+    return (b.dx - a.dx) * (c.dy - a.dy) -
+        (b.dy - a.dy) * (c.dx - a.dx);
+  }
+
+  bool _onSegment(Offset a, Offset b, Offset p) {
+    return p.dx >= min(a.dx, b.dx) - _geometryEpsilon &&
+        p.dx <= max(a.dx, b.dx) + _geometryEpsilon &&
+        p.dy >= min(a.dy, b.dy) - _geometryEpsilon &&
+        p.dy <= max(a.dy, b.dy) + _geometryEpsilon;
+  }
+
+  bool _segmentsIntersect(Offset a, Offset b, Offset c, Offset d) {
+    final o1 = _orientation(a, b, c);
+    final o2 = _orientation(a, b, d);
+    final o3 = _orientation(c, d, a);
+    final o4 = _orientation(c, d, b);
+
+    final properIntersection =
+        ((o1 > _geometryEpsilon && o2 < -_geometryEpsilon) ||
+            (o1 < -_geometryEpsilon && o2 > _geometryEpsilon)) &&
+        ((o3 > _geometryEpsilon && o4 < -_geometryEpsilon) ||
+            (o3 < -_geometryEpsilon && o4 > _geometryEpsilon));
+
+    if (properIntersection) return true;
+
+    if (o1.abs() <= _geometryEpsilon && _onSegment(a, b, c)) return true;
+    if (o2.abs() <= _geometryEpsilon && _onSegment(a, b, d)) return true;
+    if (o3.abs() <= _geometryEpsilon && _onSegment(c, d, a)) return true;
+    if (o4.abs() <= _geometryEpsilon && _onSegment(c, d, b)) return true;
+
+    return false;
+  }
+
+  String? _findDuplicatePoint(List<Offset> boundary) {
+    for (int i = 0; i < boundary.length; i++) {
+      for (int j = i + 1; j < boundary.length; j++) {
+        if (_samePoint(boundary[i], boundary[j])) {
+          return 'Duplicate coordinates found at points ${i + 1} and ${j + 1}.';
+        }
+      }
+    }
+    return null;
+  }
+
+  String? _findSelfIntersection(List<Offset> boundary) {
+    final count = boundary.length;
+    for (int i = 0; i < count; i++) {
+      final a = boundary[i];
+      final b = boundary[(i + 1) % count];
+      for (int j = i + 1; j < count; j++) {
+        // Adjacent edges share a legitimate endpoint.
+        if (j == i || j == i + 1 || (i == 0 && j == count - 1)) {
+          continue;
+        }
+        final c = boundary[j];
+        final d = boundary[(j + 1) % count];
+        if (_segmentsIntersect(a, b, c, d)) {
+          return 'Boundary edges ${i + 1} and ${j + 1} intersect.';
+        }
+      }
+    }
+    return null;
+  }
+
   void _validateCsv(String content) {
     final lines = const LineSplitter()
         .convert(content)
@@ -113,7 +187,6 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
     final xIndex = headers.indexWhere(
       (value) => ['x', 'easting'].contains(value),
     );
-
     final yIndex = headers.indexWhere(
       (value) => ['y', 'northing'].contains(value),
     );
@@ -127,25 +200,24 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
 
     for (int i = 1; i < lines.length; i++) {
       final values = _parseCsvLine(lines[i]);
-
-      if (values.length <= xIndex ||
-          values.length <= yIndex) {
+      if (values.length <= xIndex || values.length <= yIndex) {
         _setError('Invalid CSV structure at row ${i + 1}.');
         return;
       }
 
       final x = double.tryParse(values[xIndex].trim());
       final y = double.tryParse(values[yIndex].trim());
-
-      if (x == null ||
-          y == null ||
-          !x.isFinite ||
-          !y.isFinite) {
+      if (x == null || y == null || !x.isFinite || !y.isFinite) {
         _setError('Invalid coordinate at row ${i + 1}.');
         return;
       }
-
       parsedPoints.add(Offset(x, y));
+    }
+
+    // A repeated first point at the end is a common way to close a CSV polygon.
+    if (parsedPoints.length > 3 &&
+        _samePoint(parsedPoints.first, parsedPoints.last)) {
+      parsedPoints.removeLast();
     }
 
     if (parsedPoints.length < 3) {
@@ -153,34 +225,39 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
       return;
     }
 
+    final duplicateError = _findDuplicatePoint(parsedPoints);
+    if (duplicateError != null) {
+      _setError(duplicateError);
+      return;
+    }
+
+    final intersectionError = _findSelfIntersection(parsedPoints);
+    if (intersectionError != null) {
+      _setError('Invalid boundary: $intersectionError');
+      return;
+    }
+
     // Shoelace formula for polygon area.
     double area = 0;
-
     for (int i = 0; i < parsedPoints.length; i++) {
       final current = parsedPoints[i];
       final next = parsedPoints[(i + 1) % parsedPoints.length];
-
-      area += current.dx * next.dy -
-          next.dx * current.dy;
+      area += current.dx * next.dy - next.dx * current.dy;
     }
-
     area = area.abs() / 2;
 
-    if (area <= 0) {
+    if (area <= _geometryEpsilon) {
       _setError('The boundary points do not form a valid area.');
       return;
     }
 
     // Calculate polygon perimeter.
     double totalPerimeter = 0;
-
     for (int i = 0; i < parsedPoints.length; i++) {
       final current = parsedPoints[i];
       final next = parsedPoints[(i + 1) % parsedPoints.length];
-
       final dx = next.dx - current.dx;
       final dy = next.dy - current.dy;
-
       totalPerimeter += sqrt(dx * dx + dy * dy);
     }
 
@@ -189,16 +266,22 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
       landArea = area;
       perimeter = totalPerimeter;
       isValid = true;
-
+      validationChecks = [
+        'Coordinate columns detected',
+        'At least 3 boundary points found',
+        'No duplicate coordinates',
+        'No self-intersecting edges',
+        'Valid polygon area calculated',
+      ];
       validationMessage =
-          'CSV validated successfully! '
-          '${parsedPoints.length} boundary points found.';
+          'CSV validated successfully! ${parsedPoints.length} boundary points found.';
     });
   }
 
   void _setError(String message) {
     setState(() {
       points = [];
+      validationChecks = [];
       isValid = false;
       landArea = 0;
       perimeter = 0;
@@ -637,6 +720,56 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
                           : AppTheme.errorColor,
                       fontWeight: FontWeight.w600,
                     ),
+                  ),
+                ),
+                const SizedBox(height: 20),
+              ],
+
+              if (isValid && validationChecks.isNotEmpty) ...[
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: AppTheme.surfaceColor,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Boundary Validation',
+                        style: TextStyle(
+                          color: AppTheme.textColor,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 16,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      ...validationChecks.map(
+                        (check) => Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 5),
+                          child: Row(
+                            children: [
+                              const Icon(
+                                Icons.check_circle,
+                                color: AppTheme.primaryColor,
+                                size: 18,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  check,
+                                  style: const TextStyle(
+                                    color: AppTheme.textColor,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
                 const SizedBox(height: 20),
