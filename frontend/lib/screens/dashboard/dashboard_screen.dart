@@ -5,6 +5,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/constants/app_constants.dart';
 import '../land_input/land_input_screen.dart';
 import '../csv_upload/csv_upload_screen.dart';
+import '../map_selection/map_selection_screen.dart';
 
 class DashboardScreen extends StatelessWidget {
   const DashboardScreen({super.key});
@@ -27,6 +28,15 @@ class DashboardScreen extends StatelessWidget {
     );
   }
 
+  void _openMapSelection(BuildContext context) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => const MapSelectionScreen(),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -41,7 +51,9 @@ class DashboardScreen extends StatelessWidget {
         actions: [
           IconButton(
             onPressed: () {},
-            icon: const Icon(Icons.notifications_none_rounded),
+            icon: const Icon(
+              Icons.notifications_none_rounded,
+            ),
           ),
           const SizedBox(width: 8),
         ],
@@ -52,6 +64,10 @@ class DashboardScreen extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              // ------------------------------------------------
+              // WELCOME SECTION
+              // ------------------------------------------------
+
               const Text(
                 'Welcome to LandGen 3D',
                 style: TextStyle(
@@ -60,7 +76,9 @@ class DashboardScreen extends StatelessWidget {
                   color: AppTheme.textColor,
                 ),
               ),
+
               const SizedBox(height: 8),
+
               const Text(
                 'Plan smarter. Subdivide better. Visualize in 3D.',
                 style: TextStyle(
@@ -68,9 +86,13 @@ class DashboardScreen extends StatelessWidget {
                   color: AppTheme.secondaryColor,
                 ),
               ),
+
               const SizedBox(height: 28),
 
-              // Start New Project Card
+              // ------------------------------------------------
+              // START NEW PROJECT CARD
+              // ------------------------------------------------
+
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.all(22),
@@ -93,7 +115,9 @@ class DashboardScreen extends StatelessWidget {
                       size: 38,
                       color: Colors.white,
                     ),
+
                     const SizedBox(height: 18),
+
                     const Text(
                       'Start a New Land Project',
                       style: TextStyle(
@@ -102,7 +126,9 @@ class DashboardScreen extends StatelessWidget {
                         color: Colors.white,
                       ),
                     ),
+
                     const SizedBox(height: 8),
+
                     const Text(
                       'Enter your land details and generate an intelligent layout.',
                       style: TextStyle(
@@ -111,7 +137,9 @@ class DashboardScreen extends StatelessWidget {
                         height: 1.5,
                       ),
                     ),
+
                     const SizedBox(height: 20),
+
                     SizedBox(
                       height: 46,
                       child: ElevatedButton(
@@ -125,7 +153,9 @@ class DashboardScreen extends StatelessWidget {
                         ),
                         child: const Text(
                           'Create New Project',
-                          style: TextStyle(fontWeight: FontWeight.bold),
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                       ),
                     ),
@@ -135,6 +165,10 @@ class DashboardScreen extends StatelessWidget {
 
               const SizedBox(height: 30),
 
+              // ------------------------------------------------
+              // PLANNING TOOLS
+              // ------------------------------------------------
+
               const Text(
                 'Planning Tools',
                 style: TextStyle(
@@ -143,7 +177,10 @@ class DashboardScreen extends StatelessWidget {
                   color: AppTheme.textColor,
                 ),
               ),
+
               const SizedBox(height: 16),
+
+              // MANUAL INPUT
 
               _buildToolCard(
                 context: context,
@@ -153,6 +190,8 @@ class DashboardScreen extends StatelessWidget {
                 onTap: () => _openLandInput(context),
               ),
 
+              // CSV UPLOAD
+
               _buildToolCard(
                 context: context,
                 icon: Icons.upload_file_rounded,
@@ -161,14 +200,21 @@ class DashboardScreen extends StatelessWidget {
                 onTap: () => _openCsvUpload(context),
               ),
 
+              // MAP SELECTION
+
               _buildToolCard(
                 context: context,
                 icon: Icons.map_rounded,
                 title: AppConstants.mapSelection,
                 description: 'Select your land area on a map',
+                onTap: () => _openMapSelection(context),
               ),
 
               const SizedBox(height: 20),
+
+              // ------------------------------------------------
+              // WORKSPACE
+              // ------------------------------------------------
 
               const Text(
                 'Your Workspace',
@@ -178,6 +224,7 @@ class DashboardScreen extends StatelessWidget {
                   color: AppTheme.textColor,
                 ),
               ),
+
               const SizedBox(height: 14),
 
               Container(
@@ -194,7 +241,9 @@ class DashboardScreen extends StatelessWidget {
                       size: 42,
                       color: AppTheme.secondaryColor,
                     ),
+
                     SizedBox(height: 12),
+
                     Text(
                       'No projects yet',
                       style: TextStyle(
@@ -203,7 +252,9 @@ class DashboardScreen extends StatelessWidget {
                         color: AppTheme.textColor,
                       ),
                     ),
+
                     SizedBox(height: 6),
+
                     Text(
                       'Your created land projects will appear here.',
                       textAlign: TextAlign.center,
@@ -221,6 +272,10 @@ class DashboardScreen extends StatelessWidget {
       ),
     );
   }
+
+  // ------------------------------------------------------------
+  // PLANNING TOOL CARD
+  // ------------------------------------------------------------
 
   Widget _buildToolCard({
     required BuildContext context,
@@ -249,7 +304,9 @@ class DashboardScreen extends StatelessWidget {
                 height: 48,
                 width: 48,
                 decoration: BoxDecoration(
-                  color: AppTheme.primaryColor.withValues(alpha: 0.12),
+                  color: AppTheme.primaryColor.withValues(
+                    alpha: 0.12,
+                  ),
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: Icon(
@@ -258,7 +315,9 @@ class DashboardScreen extends StatelessWidget {
                   size: 25,
                 ),
               ),
+
               const SizedBox(width: 14),
+
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -271,7 +330,9 @@ class DashboardScreen extends StatelessWidget {
                         color: AppTheme.textColor,
                       ),
                     ),
+
                     const SizedBox(height: 5),
+
                     Text(
                       description,
                       style: const TextStyle(
@@ -282,6 +343,7 @@ class DashboardScreen extends StatelessWidget {
                   ],
                 ),
               ),
+
               const Icon(
                 Icons.arrow_forward_ios_rounded,
                 size: 15,

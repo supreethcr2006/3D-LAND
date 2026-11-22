@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 
 import '../../core/theme/app_theme.dart';
+import '../../core/logic/land_planning_engine.dart';
 
 class LandInputScreen extends StatefulWidget {
   const LandInputScreen({super.key});
@@ -30,8 +31,13 @@ class _LandInputScreenState extends State<LandInputScreen> {
     _plotLengthController.dispose();
     _plotWidthController.dispose();
     _roadWidthController.dispose();
+
     super.dispose();
   }
+
+  // ------------------------------------------------------------
+  // INPUT FIELD
+  // ------------------------------------------------------------
 
   Widget _buildInputField({
     required String label,
@@ -55,10 +61,15 @@ class _LandInputScreenState extends State<LandInputScreen> {
         TextFormField(
           controller: controller,
           keyboardType: keyboardType,
-          style: const TextStyle(color: AppTheme.textColor),
+          style: const TextStyle(
+            color: AppTheme.textColor,
+          ),
           decoration: InputDecoration(
             hintText: hint,
-            prefixIcon: Icon(icon, color: AppTheme.secondaryColor),
+            prefixIcon: Icon(
+              icon,
+              color: AppTheme.secondaryColor,
+            ),
             filled: true,
             fillColor: AppTheme.surfaceColor,
             hintStyle: const TextStyle(
@@ -75,11 +86,11 @@ class _LandInputScreenState extends State<LandInputScreen> {
               return 'Please enter $label';
             }
 
-            if (keyboardType == const TextInputType.numberWithOptions(
-              decimal: true,
-            )) {
-              if (double.tryParse(value.trim()) == null ||
-                  double.parse(value.trim()) <= 0) {
+            if (keyboardType ==
+                const TextInputType.numberWithOptions(decimal: true)) {
+              final number = double.tryParse(value.trim());
+
+              if (number == null || number <= 0) {
                 return 'Enter a valid positive number';
               }
             }
@@ -90,6 +101,10 @@ class _LandInputScreenState extends State<LandInputScreen> {
       ],
     );
   }
+
+  // ------------------------------------------------------------
+  // SECTION TITLE
+  // ------------------------------------------------------------
 
   Widget _buildSectionTitle(String title, String subtitle) {
     return Column(
@@ -115,17 +130,174 @@ class _LandInputScreenState extends State<LandInputScreen> {
     );
   }
 
-  void _submitForm() {
-    if (_formKey.currentState!.validate()) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Land details captured successfully!',
+  // ------------------------------------------------------------
+  // RESULT ITEM
+  // ------------------------------------------------------------
+
+  Widget _buildResultItem(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Text(
+              label,
+              style: const TextStyle(
+                color: AppTheme.secondaryColor,
+                fontSize: 13,
+              ),
+            ),
           ),
-        ),
-      );
-    }
+          const SizedBox(width: 12),
+          Text(
+            value,
+            textAlign: TextAlign.right,
+            style: const TextStyle(
+              color: AppTheme.textColor,
+              fontWeight: FontWeight.bold,
+              fontSize: 13,
+            ),
+          ),
+        ],
+      ),
+    );
   }
+
+  // ------------------------------------------------------------
+  // SUBMIT FORM AND CALCULATE LAND PLAN
+  // ------------------------------------------------------------
+
+  void _submitForm() {
+    if (!_formKey.currentState!.validate()) {
+      return;
+    }
+
+    final landArea = double.parse(_areaController.text.trim());
+    final plotLength = double.parse(_plotLengthController.text.trim());
+    final plotWidth = double.parse(_plotWidthController.text.trim());
+
+    final result = LandPlanningEngine.calculate(
+      totalLandArea: landArea,
+      plotLength: plotLength,
+      plotWidth: plotWidth,
+      openSpacePercentage: 10,
+    );
+
+    showDialog(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          backgroundColor: AppTheme.surfaceColor,
+          title: const Text(
+            'Planning Estimate',
+            style: TextStyle(
+              color: AppTheme.textColor,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _buildResultItem(
+                  'Project Name',
+                  _projectNameController.text,
+                ),
+                _buildResultItem(
+                  'Total Land Area',
+                  '${result.totalLandArea.toStringAsFixed(2)} m²',
+                ),
+                _buildResultItem(
+                  'Open Space Area',
+                  '${result.openSpaceArea.toStringAsFixed(2)} m²',
+                ),
+                _buildResultItem(
+                  'Remaining Area',
+                  '${result.remainingArea.toStringAsFixed(2)} m²',
+                ),
+                _buildResultItem(
+                  'Individual Plot Area',
+                  '${result.individualPlotArea.toStringAsFixed(2)} m²',
+                ),
+                _buildResultItem(
+                  'Estimated Plots',
+                  '${result.estimatedPlots}',
+                ),
+                _buildResultItem(
+                  'Plot Area Utilization',
+                  '${result.plotAreaUtilization.toStringAsFixed(2)}%',
+                ),
+
+                const SizedBox(height: 16),
+
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.orange.withOpacity(0.12),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Important Notice',
+                        style: TextStyle(
+                          color: Colors.orange,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      ...result.warnings.map(
+                        (warning) => Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: Text(
+                            warning,
+                            style: const TextStyle(
+                              color: AppTheme.textColor,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                Navigator.pop(context);
+              },
+              child: const Text('Edit Details'),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                Navigator.pop(context);
+
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text(
+                      'Planning calculation completed!',
+                    ),
+                  ),
+                );
+              },
+              child: const Text('Continue'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  // ------------------------------------------------------------
+  // MAIN SCREEN
+  // ------------------------------------------------------------
 
   @override
   Widget build(BuildContext context) {
@@ -141,6 +313,10 @@ class _LandInputScreenState extends State<LandInputScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                // ------------------------------------------------
+                // HEADER
+                // ------------------------------------------------
+
                 const Text(
                   'Enter Your Land Details',
                   style: TextStyle(
@@ -149,21 +325,30 @@ class _LandInputScreenState extends State<LandInputScreen> {
                     color: AppTheme.textColor,
                   ),
                 ),
+
                 const SizedBox(height: 8),
+
                 const Text(
-                  'Provide the basic information about your land to begin planning.',
+                  'Provide the basic information about your land '
+                  'to begin planning.',
                   style: TextStyle(
                     fontSize: 14,
                     height: 1.5,
                     color: AppTheme.secondaryColor,
                   ),
                 ),
+
                 const SizedBox(height: 28),
+
+                // ------------------------------------------------
+                // PROJECT INFORMATION
+                // ------------------------------------------------
 
                 _buildSectionTitle(
                   'Project Information',
                   'Give your land project a name.',
                 ),
+
                 const SizedBox(height: 18),
 
                 _buildInputField(
@@ -175,10 +360,15 @@ class _LandInputScreenState extends State<LandInputScreen> {
 
                 const SizedBox(height: 28),
 
+                // ------------------------------------------------
+                // LAND DIMENSIONS
+                // ------------------------------------------------
+
                 _buildSectionTitle(
                   'Land Dimensions',
                   'Enter the approximate land measurements in metres.',
                 ),
+
                 const SizedBox(height: 18),
 
                 _buildInputField(
@@ -186,10 +376,12 @@ class _LandInputScreenState extends State<LandInputScreen> {
                   hint: 'e.g. 5000',
                   controller: _areaController,
                   icon: Icons.square_foot,
-                  keyboardType: const TextInputType.numberWithOptions(
+                  keyboardType:
+                      const TextInputType.numberWithOptions(
                     decimal: true,
                   ),
                 ),
+
                 const SizedBox(height: 18),
 
                 Row(
@@ -200,7 +392,8 @@ class _LandInputScreenState extends State<LandInputScreen> {
                         hint: 'e.g. 100',
                         controller: _lengthController,
                         icon: Icons.straighten,
-                        keyboardType: const TextInputType.numberWithOptions(
+                        keyboardType:
+                            const TextInputType.numberWithOptions(
                           decimal: true,
                         ),
                       ),
@@ -212,7 +405,8 @@ class _LandInputScreenState extends State<LandInputScreen> {
                         hint: 'e.g. 50',
                         controller: _widthController,
                         icon: Icons.square_foot,
-                        keyboardType: const TextInputType.numberWithOptions(
+                        keyboardType:
+                            const TextInputType.numberWithOptions(
                           decimal: true,
                         ),
                       ),
@@ -222,10 +416,15 @@ class _LandInputScreenState extends State<LandInputScreen> {
 
                 const SizedBox(height: 28),
 
+                // ------------------------------------------------
+                // PLOT REQUIREMENTS
+                // ------------------------------------------------
+
                 _buildSectionTitle(
                   'Plot Requirements',
                   'Specify the preferred dimensions of individual plots.',
                 ),
+
                 const SizedBox(height: 18),
 
                 Row(
@@ -236,7 +435,8 @@ class _LandInputScreenState extends State<LandInputScreen> {
                         hint: 'e.g. 15',
                         controller: _plotLengthController,
                         icon: Icons.straighten,
-                        keyboardType: const TextInputType.numberWithOptions(
+                        keyboardType:
+                            const TextInputType.numberWithOptions(
                           decimal: true,
                         ),
                       ),
@@ -248,7 +448,8 @@ class _LandInputScreenState extends State<LandInputScreen> {
                         hint: 'e.g. 10',
                         controller: _plotWidthController,
                         icon: Icons.square_foot,
-                        keyboardType: const TextInputType.numberWithOptions(
+                        keyboardType:
+                            const TextInputType.numberWithOptions(
                           decimal: true,
                         ),
                       ),
@@ -258,10 +459,15 @@ class _LandInputScreenState extends State<LandInputScreen> {
 
                 const SizedBox(height: 28),
 
+                // ------------------------------------------------
+                // INFRASTRUCTURE REQUIREMENTS
+                // ------------------------------------------------
+
                 _buildSectionTitle(
                   'Infrastructure Requirements',
                   'Set the preferred road width.',
                 ),
+
                 const SizedBox(height: 18),
 
                 _buildInputField(
@@ -269,19 +475,26 @@ class _LandInputScreenState extends State<LandInputScreen> {
                   hint: 'e.g. 9',
                   controller: _roadWidthController,
                   icon: Icons.add_road,
-                  keyboardType: const TextInputType.numberWithOptions(
+                  keyboardType:
+                      const TextInputType.numberWithOptions(
                     decimal: true,
                   ),
                 ),
 
                 const SizedBox(height: 32),
 
+                // ------------------------------------------------
+                // CONTINUE BUTTON
+                // ------------------------------------------------
+
                 SizedBox(
                   width: double.infinity,
                   height: 54,
                   child: ElevatedButton.icon(
                     onPressed: _submitForm,
-                    icon: const Icon(Icons.arrow_forward_rounded),
+                    icon: const Icon(
+                      Icons.arrow_forward_rounded,
+                    ),
                     label: const Text(
                       'Continue',
                       style: TextStyle(
