@@ -1,4 +1,3 @@
-
 import 'package:flutter/material.dart';
 
 import '../../core/theme/app_theme.dart';
@@ -13,27 +12,21 @@ class DashboardScreen extends StatelessWidget {
   void _openLandInput(BuildContext context) {
     Navigator.push(
       context,
-      MaterialPageRoute(
-        builder: (context) => const LandInputScreen(),
-      ),
+      MaterialPageRoute(builder: (context) => const LandInputScreen()),
     );
   }
 
   void _openCsvUpload(BuildContext context) {
     Navigator.push(
       context,
-      MaterialPageRoute(
-        builder: (context) => const CsvUploadScreen(),
-      ),
+      MaterialPageRoute(builder: (context) => const CsvUploadScreen()),
     );
   }
 
   void _openMapSelection(BuildContext context) {
     Navigator.push(
       context,
-      MaterialPageRoute(
-        builder: (context) => const MapSelectionScreen(),
-      ),
+      MaterialPageRoute(builder: (context) => const MapSelectionScreen()),
     );
   }
 
@@ -43,17 +36,12 @@ class DashboardScreen extends StatelessWidget {
       appBar: AppBar(
         title: const Text(
           'LANDGEN 3D',
-          style: TextStyle(
-            fontWeight: FontWeight.bold,
-            letterSpacing: 1.5,
-          ),
+          style: TextStyle(fontWeight: FontWeight.bold, letterSpacing: 1.5),
         ),
         actions: [
           IconButton(
             onPressed: () {},
-            icon: const Icon(
-              Icons.notifications_none_rounded,
-            ),
+            icon: const Icon(Icons.notifications_none_rounded),
           ),
           const SizedBox(width: 8),
         ],
@@ -81,10 +69,7 @@ class DashboardScreen extends StatelessWidget {
 
               const Text(
                 'Plan smarter. Subdivide better. Visualize in 3D.',
-                style: TextStyle(
-                  fontSize: 14,
-                  color: AppTheme.secondaryColor,
-                ),
+                style: TextStyle(fontSize: 14, color: AppTheme.secondaryColor),
               ),
 
               const SizedBox(height: 28),
@@ -92,16 +77,12 @@ class DashboardScreen extends StatelessWidget {
               // ------------------------------------------------
               // START NEW PROJECT CARD
               // ------------------------------------------------
-
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.all(22),
                 decoration: BoxDecoration(
                   gradient: const LinearGradient(
-                    colors: [
-                      Color(0xFF176B57),
-                      Color(0xFF20B486),
-                    ],
+                    colors: [Color(0xFF176B57), Color(0xFF20B486)],
                     begin: Alignment.topLeft,
                     end: Alignment.bottomRight,
                   ),
@@ -153,9 +134,7 @@ class DashboardScreen extends StatelessWidget {
                         ),
                         child: const Text(
                           'Create New Project',
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                          ),
+                          style: TextStyle(fontWeight: FontWeight.bold),
                         ),
                       ),
                     ),
@@ -168,7 +147,6 @@ class DashboardScreen extends StatelessWidget {
               // ------------------------------------------------
               // PLANNING TOOLS
               // ------------------------------------------------
-
               const Text(
                 'Planning Tools',
                 style: TextStyle(
@@ -181,7 +159,6 @@ class DashboardScreen extends StatelessWidget {
               const SizedBox(height: 16),
 
               // MANUAL INPUT
-
               _buildToolCard(
                 context: context,
                 icon: Icons.edit_location_alt_rounded,
@@ -191,7 +168,6 @@ class DashboardScreen extends StatelessWidget {
               ),
 
               // CSV UPLOAD
-
               _buildToolCard(
                 context: context,
                 icon: Icons.upload_file_rounded,
@@ -201,7 +177,6 @@ class DashboardScreen extends StatelessWidget {
               ),
 
               // MAP SELECTION
-
               _buildToolCard(
                 context: context,
                 icon: Icons.map_rounded,
@@ -215,7 +190,6 @@ class DashboardScreen extends StatelessWidget {
               // ------------------------------------------------
               // WORKSPACE
               // ------------------------------------------------
-
               const Text(
                 'Your Workspace',
                 style: TextStyle(
@@ -289,9 +263,7 @@ class DashboardScreen extends StatelessWidget {
       decoration: BoxDecoration(
         color: AppTheme.surfaceColor,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: Colors.white.withValues(alpha: 0.05),
-        ),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
       ),
       child: InkWell(
         onTap: onTap,
@@ -304,16 +276,10 @@ class DashboardScreen extends StatelessWidget {
                 height: 48,
                 width: 48,
                 decoration: BoxDecoration(
-                  color: AppTheme.primaryColor.withValues(
-                    alpha: 0.12,
-                  ),
+                  color: AppTheme.primaryColor.withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Icon(
-                  icon,
-                  color: AppTheme.primaryColor,
-                  size: 25,
-                ),
+                child: Icon(icon, color: AppTheme.primaryColor, size: 25),
               ),
 
               const SizedBox(width: 14),

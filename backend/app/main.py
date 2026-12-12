@@ -1,4 +1,6 @@
 import logging
+import json
+from typing import Literal
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,6 +14,7 @@ from app.graphics_integration import (
     LandIdConflictError,
     generate_land_artifacts,
     get_land_model_path,
+    normalize_land_id,
 )
 from app.geometry import validate_boundary
 from app.schemas import (
@@ -21,6 +24,7 @@ from app.schemas import (
     LandGenerationResult,
 )
 from app.survey_files import parse_survey_csv
+from app.subdivision import regenerate_land_layout, export_land_layout_json
 
 
 logger = logging.getLogger(__name__)
@@ -73,15 +77,62 @@ async def _read_survey_coordinates(file: UploadFile) -> list[tuple[float, float]
 
 def _generate_land_response(
     validation: BoundaryValidationResult,
-    land_id: str | None,
-    name: str,
+    request: LandGenerationRequest,
     http_request: Request,
 ) -> LandGenerationResult:
+    layout_payload = None
+    layout_export = None
+    boundary = validation.local_coordinates
+    try:
+        resolved_generation_id = normalize_land_id(request.land_id)
+    except InvalidLandIdError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+    if request.plot_width is not None or request.plot_length is not None:
+        if request.plot_width is None or request.plot_length is None:
+            raise HTTPException(
+                status_code=422,
+                detail="plot_width and plot_length must be provided together.",
+            )
+        if request.min_plot_area is not None and request.plot_width * request.plot_length < request.min_plot_area:
+            raise HTTPException(status_code=422, detail="Requested plot dimensions do not satisfy min_plot_area.")
+        if request.max_plot_area is not None and request.plot_width * request.plot_length > request.max_plot_area:
+            raise HTTPException(status_code=422, detail="Requested plot dimensions exceed max_plot_area.")
+
+        try:
+            layout = regenerate_land_layout(
+                [(float(x), float(y)) for x, y in boundary],
+                request.plot_width,
+                request.plot_length,
+                request.road_width,
+                request.setback_distance,
+                land_id=resolved_generation_id,
+                open_space_percentage=request.open_space_percentage,
+                preferred_orientation=request.preferred_orientation,
+                extrusion_height=request.extrusion_height,
+                building_height=request.building_height,
+            )
+            layout_export = json.loads(
+                export_land_layout_json(
+                    [(float(x), float(y)) for x, y in boundary],
+                    layout,
+                    land_id=resolved_generation_id,
+                )
+            )
+            layout_payload = layout_export
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        except RuntimeError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
     try:
         resolved_land_id = generate_land_artifacts(
             validation.model_dump(),
-            land_id,
-            name,
+            request.land_id,
+            request.name,
+            layout_payload,
+            request.extrusion_height,
+            request.building_height,
         )
     except InvalidLandIdError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
@@ -94,10 +145,11 @@ def _generate_land_response(
     return LandGenerationResult(
         **validation.model_dump(),
         land_id=resolved_land_id,
-        name=name,
+        name=request.name,
         model_download_url=str(
             http_request.url_for("download_land_model", land_id=resolved_land_id)
         ),
+        layout=layout_payload,
     )
 
 
@@ -120,8 +172,7 @@ def create_land(
     validation = _validate_coordinates(request.coordinates)
     return _generate_land_response(
         validation,
-        request.land_id,
-        request.name,
+        request,
         http_request,
     )
 
@@ -132,14 +183,33 @@ async def create_land_from_upload(
     file: UploadFile = File(...),
     land_id: str | None = Form(default=None),
     name: str = Form(default="Land Parcel", min_length=1, max_length=200),
+    plot_width: float | None = Form(default=None),
+    plot_length: float | None = Form(default=None),
+    road_width: float = Form(default=4.0),
+    setback_distance: float = Form(default=1.0),
+    open_space_percentage: float = Form(default=10.0),
+    preferred_orientation: Literal["auto", "normal", "rotated"] = Form(default="auto"),
+    extrusion_height: float = Form(default=0.5),
+    building_height: float | None = Form(default=None),
 ) -> LandGenerationResult:
     coordinates = await _read_survey_coordinates(file)
     validation = _validate_coordinates(coordinates)
     return await run_in_threadpool(
         _generate_land_response,
         validation,
-        land_id,
-        name,
+        LandGenerationRequest(
+            coordinates=coordinates,
+            land_id=land_id,
+            name=name,
+            plot_width=plot_width,
+            plot_length=plot_length,
+            road_width=road_width,
+            setback_distance=setback_distance,
+            open_space_percentage=open_space_percentage,
+            preferred_orientation=preferred_orientation,
+            extrusion_height=extrusion_height,
+            building_height=building_height,
+        ),
         http_request,
     )
 

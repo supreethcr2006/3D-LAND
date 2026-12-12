@@ -1,4 +1,3 @@
-
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -8,20 +7,20 @@ import 'package:flutter_map_dragmarker/flutter_map_dragmarker.dart';
 import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 
+import '../../core/network/land_api_service.dart';
 import '../../core/theme/app_theme.dart';
+import '../results/land_results_screen.dart';
 
 class MapSelectionScreen extends StatefulWidget {
   const MapSelectionScreen({super.key});
 
   @override
-  State<MapSelectionScreen> createState() =>
-      _MapSelectionScreenState();
+  State<MapSelectionScreen> createState() => _MapSelectionScreenState();
 }
 
 class _MapSelectionScreenState extends State<MapSelectionScreen> {
   final MapController _mapController = MapController();
-  final TextEditingController _searchController =
-      TextEditingController();
+  final TextEditingController _searchController = TextEditingController();
 
   final List<LatLng> _boundaryPoints = [];
 
@@ -29,6 +28,7 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
   double _currentZoom = 15;
 
   bool _isSearching = false;
+  bool _isGenerating = false;
   bool _mapReady = false;
   bool _isSatellite = false;
 
@@ -100,21 +100,15 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
     });
 
     try {
-      final uri = Uri.https(
-        'nominatim.openstreetmap.org',
-        '/search',
-        {
-          'q': query,
-          'format': 'jsonv2',
-          'limit': '1',
-        },
-      );
+      final uri = Uri.https('nominatim.openstreetmap.org', '/search', {
+        'q': query,
+        'format': 'jsonv2',
+        'limit': '1',
+      });
 
       final response = await http.get(
         uri,
-        headers: {
-          'User-Agent': 'LandGen3D/1.0',
-        },
+        headers: {'User-Agent': 'LandGen3D/1.0'},
       );
 
       if (!mounted) return;
@@ -166,36 +160,25 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
   void _zoomIn() {
     if (!_mapReady) return;
 
-    final zoom =
-        (_mapController.camera.zoom + 1).clamp(3.0, 19.0);
+    final zoom = (_mapController.camera.zoom + 1).clamp(3.0, 19.0);
 
-    _mapController.move(
-      _mapController.camera.center,
-      zoom,
-    );
+    _mapController.move(_mapController.camera.center, zoom);
   }
 
   // ZOOM OUT
   void _zoomOut() {
     if (!_mapReady) return;
 
-    final zoom =
-        (_mapController.camera.zoom - 1).clamp(3.0, 19.0);
+    final zoom = (_mapController.camera.zoom - 1).clamp(3.0, 19.0);
 
-    _mapController.move(
-      _mapController.camera.center,
-      zoom,
-    );
+    _mapController.move(_mapController.camera.center, zoom);
   }
 
   // RESET MAP
   void _resetMap() {
     if (!_mapReady) return;
 
-    _mapController.move(
-      _currentCenter,
-      _currentZoom,
-    );
+    _mapController.move(_currentCenter, _currentZoom);
   }
 
   // CALCULATE AREA
@@ -204,18 +187,13 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
 
     const earthRadius = 6371000.0;
 
-    final latitude =
-        _boundaryPoints.first.latitude * math.pi / 180;
+    final latitude = _boundaryPoints.first.latitude * math.pi / 180;
 
     final projectedPoints = _boundaryPoints.map((point) {
-      final x = earthRadius *
-          point.longitude *
-          math.pi /
-          180 *
-          math.cos(latitude);
+      final x =
+          earthRadius * point.longitude * math.pi / 180 * math.cos(latitude);
 
-      final y =
-          earthRadius * point.latitude * math.pi / 180;
+      final y = earthRadius * point.latitude * math.pi / 180;
 
       return Offset(x, y);
     }).toList();
@@ -224,8 +202,7 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
 
     for (int i = 0; i < projectedPoints.length; i++) {
       final current = projectedPoints[i];
-      final next =
-          projectedPoints[(i + 1) % projectedPoints.length];
+      final next = projectedPoints[(i + 1) % projectedPoints.length];
 
       area += current.dx * next.dy - next.dx * current.dy;
     }
@@ -242,74 +219,185 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
 
     for (int i = 0; i < _boundaryPoints.length; i++) {
       final current = _boundaryPoints[i];
-      final next =
-          _boundaryPoints[(i + 1) % _boundaryPoints.length];
+      final next = _boundaryPoints[(i + 1) % _boundaryPoints.length];
 
-      perimeter += distance.as(
-        LengthUnit.Meter,
-        current,
-        next,
-      );
+      perimeter += distance.as(LengthUnit.Meter, current, next);
     }
 
     return perimeter;
   }
 
-  // CONFIRM LAND SELECTION
-  void _confirmSelection() {
+  Future<void> _confirmSelection() async {
     if (_boundaryPoints.length < 3) {
       _showMessage('Please add at least 3 boundary points.');
       return;
     }
 
-    showDialog(
+    final widthController = TextEditingController(text: '10');
+    final lengthController = TextEditingController(text: '15');
+    final roadController = TextEditingController(text: '4');
+    final setbackController = TextEditingController(text: '1');
+    final openSpaceController = TextEditingController(text: '10');
+    var orientation = 'auto';
+    var formError = '';
+    final requirements = await showDialog<LandPlanningRequirements>(
       context: context,
       builder: (dialogContext) {
-        return AlertDialog(
-          backgroundColor: surface,
-          title: const Text(
-            'Land Selected Successfully!',
-            style: TextStyle(color: Colors.white),
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _infoRow(
-                'Boundary Points',
-                '${_boundaryPoints.length}',
+        return StatefulBuilder(
+          builder: (context, setDialogState) => AlertDialog(
+            backgroundColor: surface,
+            title: const Text(
+              'Generate land subdivision',
+              style: TextStyle(color: Colors.white),
+            ),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _infoRow('Boundary points', '${_boundaryPoints.length}'),
+                  const SizedBox(height: 12),
+                  _infoRow(
+                    'Approximate area',
+                    '${_calculateArea().toStringAsFixed(2)} m²',
+                  ),
+                  const SizedBox(height: 14),
+                  _planningField('Plot width (m)', widthController),
+                  _planningField('Plot length (m)', lengthController),
+                  _planningField('Road width (m)', roadController),
+                  _planningField('Setback distance (m)', setbackController),
+                  _planningField('Open space (%)', openSpaceController),
+                  DropdownButtonFormField<String>(
+                    value: orientation,
+                    decoration: const InputDecoration(labelText: 'Orientation'),
+                    items: const [
+                      DropdownMenuItem(value: 'auto', child: Text('Automatic')),
+                      DropdownMenuItem(value: 'normal', child: Text('Normal')),
+                      DropdownMenuItem(
+                        value: 'rotated',
+                        child: Text('Rotated'),
+                      ),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) {
+                        setDialogState(() => orientation = value);
+                      }
+                    },
+                  ),
+                  if (formError.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Text(
+                        formError,
+                        style: const TextStyle(color: Colors.redAccent),
+                      ),
+                    ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Area and perimeter shown above are map estimates. Final measurements come from the backend.',
+                    style: TextStyle(color: Colors.white60, fontSize: 11),
+                  ),
+                ],
               ),
-              const SizedBox(height: 14),
-              _infoRow(
-                'Approximate Area',
-                '${_calculateArea().toStringAsFixed(2)} m²',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('Cancel'),
               ),
-              const SizedBox(height: 14),
-              _infoRow(
-                'Approximate Perimeter',
-                '${_calculatePerimeter().toStringAsFixed(2)} m',
-              ),
-              const SizedBox(height: 16),
-              const Text(
-                'These are preliminary estimates. Verify them '
-                'using official survey measurements.',
-                style: TextStyle(
-                  color: Colors.white60,
-                  fontSize: 11,
-                ),
+              ElevatedButton(
+                onPressed: () {
+                  final values =
+                      [
+                            widthController,
+                            lengthController,
+                            roadController,
+                            setbackController,
+                            openSpaceController,
+                          ]
+                          .map(
+                            (controller) =>
+                                double.tryParse(controller.text.trim()),
+                          )
+                          .toList();
+                  if (values.any((value) => value == null || !value.isFinite) ||
+                      values[0]! <= 0 ||
+                      values[1]! <= 0 ||
+                      values[2]! <= 0 ||
+                      values[3]! < 0 ||
+                      values[4]! < 0 ||
+                      values[4]! > 100) {
+                    setDialogState(() {
+                      formError = 'Enter positive dimensions, non-negative setback and open space from 0 to 100%.';
+                    });
+                    return;
+                  }
+                  Navigator.pop(
+                    dialogContext,
+                    LandPlanningRequirements(
+                      plotWidth: values[0]!,
+                      plotLength: values[1]!,
+                      roadWidth: values[2]!,
+                      setbackDistance: values[3]!,
+                      openSpacePercentage: values[4]!,
+                      preferredOrientation: orientation,
+                    ),
+                  );
+                },
+                child: const Text('Generate'),
               ),
             ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text(
-                'OK',
-                style: TextStyle(color: green),
-              ),
-            ),
-          ],
         );
       },
+    );
+    widthController.dispose();
+    lengthController.dispose();
+    roadController.dispose();
+    setbackController.dispose();
+    openSpaceController.dispose();
+    if (requirements == null || !mounted) return;
+
+    final coordinates = _boundaryPoints
+        .map((point) => [point.longitude, point.latitude])
+        .toList();
+    if (coordinates.first[0] != coordinates.last[0] ||
+        coordinates.first[1] != coordinates.last[1]) {
+      coordinates.add(List<double>.from(coordinates.first));
+    }
+    setState(() => _isGenerating = true);
+    try {
+      final result = await LandApiService.instance.createLand(
+        coordinates: coordinates,
+        name: 'Map Selection Land',
+        requirements: requirements,
+      );
+      if (!mounted) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => LandResultsScreen(
+            result: result,
+            coordinates: coordinates,
+            requirements: requirements,
+          ),
+        ),
+      );
+    } on LandApiException catch (error) {
+      _showMessage(error.message);
+    } catch (error) {
+      _showMessage('Could not generate the subdivision: $error');
+    } finally {
+      if (mounted) setState(() => _isGenerating = false);
+    }
+  }
+
+  Widget _planningField(String label, TextEditingController controller) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: TextField(
+        controller: controller,
+        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+        decoration: InputDecoration(labelText: label, isDense: true),
+      ),
     );
   }
 
@@ -319,18 +407,12 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
-        SnackBar(
-          content: Text(message),
-          behavior: SnackBarBehavior.floating,
-        ),
+        SnackBar(content: Text(message), behavior: SnackBarBehavior.floating),
       );
   }
 
   // MAP CONTROL BUTTON
-  Widget _mapButton({
-    required IconData icon,
-    required VoidCallback onPressed,
-  }) {
+  Widget _mapButton({required IconData icon, required VoidCallback onPressed}) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 9),
       child: Material(
@@ -352,12 +434,7 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
       decoration: BoxDecoration(
         color: surface,
         borderRadius: BorderRadius.circular(12),
-        boxShadow: const [
-          BoxShadow(
-            color: Colors.black26,
-            blurRadius: 5,
-          ),
-        ],
+        boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 5)],
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -390,10 +467,7 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
       onTap: onTap,
       borderRadius: BorderRadius.circular(9),
       child: Container(
-        padding: const EdgeInsets.symmetric(
-          horizontal: 10,
-          vertical: 9,
-        ),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
         decoration: BoxDecoration(
           color: selected ? green : Colors.transparent,
           borderRadius: BorderRadius.circular(9),
@@ -422,10 +496,7 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
     return Row(
       children: [
         Expanded(
-          child: Text(
-            label,
-            style: const TextStyle(color: Colors.white60),
-          ),
+          child: Text(label, style: const TextStyle(color: Colors.white60)),
         ),
         Text(
           value,
@@ -451,19 +522,14 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
           return AnimatedContainer(
             duration: const Duration(milliseconds: 120),
             decoration: BoxDecoration(
-              color: isDragging
-                  ? const Color(0xFF087F61)
-                  : green,
+              color: isDragging ? const Color(0xFF087F61) : green,
               shape: BoxShape.circle,
               border: Border.all(
                 color: Colors.white,
                 width: isDragging ? 4 : 2.5,
               ),
               boxShadow: const [
-                BoxShadow(
-                  color: Colors.black38,
-                  blurRadius: 6,
-                ),
+                BoxShadow(color: Colors.black38, blurRadius: 6),
               ],
             ),
             alignment: Alignment.center,
@@ -547,8 +613,7 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
                         height: 52,
                         width: 52,
                         child: ElevatedButton(
-                          onPressed:
-                              _isSearching ? null : _searchLocation,
+                          onPressed: _isSearching ? null : _searchLocation,
                           style: ElevatedButton.styleFrom(
                             padding: EdgeInsets.zero,
                             backgroundColor: green,
@@ -648,11 +713,7 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
                       ),
 
                       // MAP STYLE SELECTOR
-                      Positioned(
-                        top: 12,
-                        left: 12,
-                        child: _mapStyleSelector(),
-                      ),
+                      Positioned(top: 12, left: 12, child: _mapStyleSelector()),
 
                       // MAP CONTROLS
                       Positioned(
@@ -660,14 +721,8 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
                         right: 12,
                         child: Column(
                           children: [
-                            _mapButton(
-                              icon: Icons.add,
-                              onPressed: _zoomIn,
-                            ),
-                            _mapButton(
-                              icon: Icons.remove,
-                              onPressed: _zoomOut,
-                            ),
+                            _mapButton(icon: Icons.add, onPressed: _zoomIn),
+                            _mapButton(icon: Icons.remove, onPressed: _zoomOut),
                             _mapButton(
                               icon: Icons.my_location,
                               onPressed: _resetMap,
@@ -798,10 +853,15 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
                     width: double.infinity,
                     height: 50,
                     child: ElevatedButton.icon(
-                      onPressed: _confirmSelection,
-                      icon: const Icon(Icons.check_circle_outline),
-                      label: const Text(
-                        'Confirm Land Selection',
+                      onPressed: _isGenerating ? null : _confirmSelection,
+                      icon: _isGenerating
+                          ? const SizedBox.square(
+                              dimension: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.view_in_ar),
+                      label: Text(
+                        _isGenerating ? 'Generating...' : 'Generate Layout',
                         style: TextStyle(fontWeight: FontWeight.bold),
                       ),
                       style: ElevatedButton.styleFrom(

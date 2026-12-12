@@ -166,3 +166,44 @@ def test_duplicate_land_id_does_not_overwrite_existing_model(artifact_directorie
 
     assert second_response.status_code == 409
     assert model_path.read_bytes() == original_model
+
+
+def test_layout_generation_returns_plots_road_setbacks_and_glb(
+    artifact_directories,
+):
+    response = client.post(
+        "/api/v1/lands",
+        json={
+            "coordinates": RECTANGLE,
+            "land_id": "Layout-Lot",
+            "name": "Layout Survey",
+            "plot_width": 10,
+            "plot_length": 12,
+            "road_width": 4,
+            "setback_distance": 1,
+            "open_space_percentage": 10,
+            "preferred_orientation": "normal",
+            "extrusion_height": 0.5,
+            "building_height": 3,
+        },
+    )
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["land_id"] == "layout-lot"
+    assert result["layout"]["total_plots"] > 0
+    assert len(result["layout"]["plots"]) == result["layout"]["total_plots"]
+    assert result["layout"]["road"]["width"] == 4
+    assert result["layout"]["setbacks"]["distance"] == 1
+    assert result["layout"]["extrusion_height"] == 0.5
+    assert result["layout"]["building_height"] == 3
+    assert result["layout"]["recommendation"]["method"] == "rule_based"
+
+    samples_dir, output_dir = artifact_directories
+    land_data = json.loads(
+        (samples_dir / "layout-lot.json").read_text(encoding="utf-8")
+    )
+    assert land_data["layout"] if "layout" in land_data else land_data["plots"]
+    model_path = output_dir / "layout-lot_model.glb"
+    assert model_path.is_file()
+    assert model_path.stat().st_size > 0

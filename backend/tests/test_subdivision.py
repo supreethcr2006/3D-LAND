@@ -810,3 +810,50 @@ def test_json_export_supports_empty_plot_layout():
     assert document["total_plot_area"] == 0
     assert document["unused_area"] == 0
     assert document["buildable_area"] == 0
+
+
+def test_layout_supports_open_space_and_preferred_orientation():
+    boundary = [(0, 0), (40, 0), (40, 30), (0, 30)]
+    result = subdivide_land_with_roads_and_setbacks(
+        boundary,
+        plot_width=5,
+        plot_length=5,
+        road_width=2,
+        setback_distance=1,
+        open_space_percentage=10,
+        preferred_orientation="normal",
+    )
+
+    assert result["open_space_percentage"] == 10
+    assert result["park_area"] > 0
+    assert result["park_geometry"].is_valid
+    assert result["orientation"] == "normal"
+    assert all(
+        result["available_geometry"].covers(Polygon(plot["boundary"]))
+        for plot in result["plots"]
+    )
+
+
+def test_exported_layout_contains_common_area_and_recommendation():
+    boundary = [(0, 0), (40, 0), (40, 30), (0, 30)]
+    layout = regenerate_land_layout(
+        boundary,
+        5,
+        5,
+        road_width=2,
+        setback_distance=1,
+        land_id="LAYOUT_TEST",
+        open_space_percentage=10,
+        preferred_orientation="normal",
+        extrusion_height=0.5,
+        building_height=3,
+    )
+
+    document = json.loads(export_land_layout_json(boundary, layout))
+
+    assert document["land_id"] == "LAYOUT_TEST"
+    assert document["total_common_area"] > 0
+    assert document["common_areas"][0]["type"] == "park"
+    assert document["extrusion_height"] == 0.5
+    assert document["building_height"] == 3
+    assert document["recommendation"]["method"] == "rule_based"

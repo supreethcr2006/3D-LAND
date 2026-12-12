@@ -25,6 +25,7 @@ dependencies:
   # HTTP Requests
   http: ^1.5.0
   flutter_map_dragmarker: ^8.0.3
+  three_js: ^0.3.0
 
 dev_dependencies:
   flutter_test:

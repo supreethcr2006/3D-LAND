@@ -34,6 +34,16 @@ can additionally include `land_id` and `name`.
 | `crs` | String | No | `"EPSG:4326"`; no other CRS is supported. |
 | `land_id` | String or `null` | No; generation only | If omitted or `null`, the backend generates an ID. Otherwise it must start with a letter or digit and contain only letters, digits, hyphens, or underscores, up to 64 characters. It is normalized to lowercase. |
 | `name` | String | No; generation only | `"Land Parcel"`; 1–200 characters. |
+| `plot_width` | Number or `null` | No | Requested plot width in metres. Must be supplied together with `plot_length`. |
+| `plot_length` | Number or `null` | No | Requested plot length in metres. Must be supplied together with `plot_width`. |
+| `min_plot_area` | Number or `null` | No | Minimum accepted plot area. |
+| `max_plot_area` | Number or `null` | No | Maximum accepted plot area. |
+| `road_width` | Number | No | Internal road width in metres; default `4.0`. |
+| `setback_distance` | Number | No | Setback distance in metres; default `1.0`. |
+| `open_space_percentage` | Number | No | Percentage of buildable land reserved for a park/open-space region; `0` to `100`, default `10.0`. |
+| `preferred_orientation` | String | No | `"auto"`, `"normal"`, or `"rotated"`; default `"auto"`. |
+| `extrusion_height` | Number | No | Land and component extrusion height in metres; default `0.5`. |
+| `building_height` | Number or `null` | No | Optional building-height extrusion above the plot height. |
 
 Extra JSON properties are rejected. The boundary must also form a valid,
 non-empty polygon with positive area. The backend passes the submitted points
@@ -162,6 +172,20 @@ not guaranteed for a given input):
 | `land_id` | String | Resolved, lowercase ID used for generated files. If not supplied, a UUID hex string is generated. |
 | `name` | String | Display name. |
 | `model_download_url` | String | URL for the model-download endpoint. |
+| `layout` | Object or `null` | Complete subdivision layout when plot dimensions are supplied. |
+
+When subdivision parameters are supplied, `layout` contains:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `plots` | Array | Generated plot IDs, boundaries, dimensions, areas and perimeters. |
+| `road` | Object | Road width, area and geometry. |
+| `setbacks` | Object | Setback distance, area and geometry. |
+| `common_areas` | Array | Allocated park/open-space polygons and areas. |
+| `buildable_area` | Number | Area available after roads, setbacks and common areas. |
+| `selected_orientation` | String | Selected normal or rotated plot orientation. |
+| `recommendation` | Object | Transparent rule-based layout recommendation and score. |
+| `validation` | Object | Layout validity and validation errors. |
 
 **Illustrative generation response** (the URL is an example):
 
@@ -236,11 +260,13 @@ metres, while `area` is square metres and `perimeter` is metres. The output
 
 ## Frontend, backend, geometry, and graphics flow
 
-The backend source establishes the API and the configured CORS origins; this
-repository snapshot does not contain a frontend client implementation. The
-frontend-to-backend interaction described here is therefore the contract for
-a client: send JSON or multipart requests to the routes above, consume their
-JSON results, and fetch the GLB at the returned `model_download_url`.
+The Flutter client in `frontend/` implements the API contract. Manual
+coordinate entry and map selection send JSON to `POST /api/v1/lands`; CSV
+upload sends multipart form data to `POST /api/v1/lands/upload`. The client
+uses the returned backend measurements and layout, then downloads the GLB at
+the returned `model_download_url`. Its base API address can be overridden with
+`LAND_API_BASE_URL`; see [the frontend README](../frontend/README.md) for
+platform-specific defaults and local run instructions.
 
 The backend performs API parsing, request validation, and orchestration. Its
 geometry code validates the polygon and uses the coordinate-conversion code
