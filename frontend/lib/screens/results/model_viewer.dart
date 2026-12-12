@@ -1,0 +1,266 @@
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:three_js/three_js.dart' as three;
+
+import '../../core/network/land_api_service.dart';
+import '../../core/theme/app_theme.dart';
+
+class LandModelViewer extends StatefulWidget {
+  const LandModelViewer({
+    required this.modelDownloadUrl,
+    required this.boundary,
+    required this.highlightHeight,
+    this.selectedPlotBoundary,
+    super.key,
+  });
+
+  final String modelDownloadUrl;
+  final List<List<double>> boundary;
+  final List<List<double>>? selectedPlotBoundary;
+  final double highlightHeight;
+
+  @override
+  State<LandModelViewer> createState() => _LandModelViewerState();
+}
+
+class _LandModelViewerState extends State<LandModelViewer> {
+  late three.ThreeJS _threeJs;
+  three.OrbitControls? _controls;
+  three.LineLoop? _plotHighlight;
+  three.BufferGeometry? _highlightGeometry;
+  three.LineBasicMaterial? _highlightMaterial;
+  bool _isLoading = true;
+  bool _rendererReady = false;
+  bool _sceneReady = false;
+  String? _error;
+  int _retryNumber = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _createViewer();
+  }
+
+  @override
+  void didUpdateWidget(covariant LandModelViewer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.selectedPlotBoundary != oldWidget.selectedPlotBoundary) {
+      _updatePlotHighlight();
+    }
+  }
+
+  void _createViewer() {
+    _isLoading = true;
+    _rendererReady = false;
+    _error = null;
+    _threeJs = three.ThreeJS(
+      onSetupComplete: () {
+        if (mounted) setState(() => _rendererReady = true);
+      },
+      setup: _setupScene,
+    );
+  }
+
+  Future<void> _setupScene() async {
+    try {
+      final Uint8List bytes = await LandApiService.instance.downloadModel(
+        widget.modelDownloadUrl,
+      );
+      final gltf = await three.GLTFLoader().fromBytes(bytes);
+      if (gltf == null) {
+        throw const FormatException('The GLB model could not be decoded.');
+      }
+
+      final bounds = _boundaryBounds();
+      final centerX = (bounds[0] + bounds[2]) / 2;
+      final centerY = (bounds[1] + bounds[3]) / 2;
+      final modelSize = (bounds[2] - bounds[0])
+          .abs()
+          .clamp((bounds[3] - bounds[1]).abs(), double.infinity)
+          .toDouble();
+      final distance = (modelSize * 1.8).clamp(10.0, 100000.0).toDouble();
+      final camera = three.PerspectiveCamera(
+        45,
+        _threeJs.width / _threeJs.height,
+        0.1,
+        distance * 100,
+      );
+      camera.up.setValues(0, 0, 1);
+      camera.position.setValues(
+        centerX + distance,
+        centerY - distance,
+        distance,
+      );
+      camera.lookAt(three.Vector3(centerX, centerY, 0));
+
+      final scene = three.Scene();
+      scene.add(three.AmbientLight(0xffffff, 1.8));
+      final keyLight = three.DirectionalLight(0xffffff, 1.4);
+      keyLight.position.setValues(
+        centerX + distance,
+        centerY - distance,
+        distance * 2,
+      );
+      scene.add(keyLight);
+      scene.add(gltf.scene);
+
+      _threeJs.camera = camera;
+      _threeJs.scene = scene;
+      _sceneReady = true;
+      _updatePlotHighlight();
+      _controls = three.OrbitControls(camera, _threeJs.globalKey)
+        ..target.setValues(centerX, centerY, 0)
+        ..enableDamping = true
+        ..enablePan = true
+        ..enableRotate = true
+        ..enableZoom = true;
+      _controls!.update();
+      _threeJs.addAnimationEvent((delta) => _controls?.update());
+      if (mounted) setState(() => _isLoading = false);
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _error = 'Could not load the generated GLB model: $error';
+          _isLoading = false;
+        });
+      }
+    }
+  }
+
+  void _updatePlotHighlight() {
+    if (!_sceneReady) return;
+    final scene = _threeJs.scene;
+    final existing = _plotHighlight;
+    if (existing != null) {
+      scene.remove(existing);
+      _highlightGeometry?.dispose();
+      _highlightMaterial?.dispose();
+      _plotHighlight = null;
+      _highlightGeometry = null;
+      _highlightMaterial = null;
+    }
+
+    final boundary = widget.selectedPlotBoundary;
+    if (boundary == null || boundary.length < 3) return;
+    final geometry = three.BufferGeometry()
+      ..setFromPoints(
+        boundary
+            .map(
+              (point) =>
+                  three.Vector3(point[0], point[1], widget.highlightHeight),
+            )
+            .toList(),
+      );
+    final material = three.LineBasicMaterial.fromMap({
+      'color': 0xff20b486,
+      'linewidth': 3,
+    });
+    final outline = three.LineLoop(geometry, material)
+      ..name = 'Selected plot outline';
+    scene.add(outline);
+    _plotHighlight = outline;
+    _highlightGeometry = geometry;
+    _highlightMaterial = material;
+  }
+
+  List<double> _boundaryBounds() {
+    if (widget.boundary.isEmpty) return [0, 0, 20, 20];
+    final xs = widget.boundary.map((point) => point[0]);
+    final ys = widget.boundary.map((point) => point[1]);
+    return [
+      xs.reduce((a, b) => a < b ? a : b),
+      ys.reduce((a, b) => a < b ? a : b),
+      xs.reduce((a, b) => a > b ? a : b),
+      ys.reduce((a, b) => a > b ? a : b),
+    ];
+  }
+
+  void _retry() {
+    _controls?.dispose();
+    _threeJs.dispose();
+    setState(() {
+      _controls = null;
+      _retryNumber++;
+      _createViewer();
+    });
+  }
+
+  @override
+  void dispose() {
+    _controls?.dispose();
+    _highlightGeometry?.dispose();
+    _highlightMaterial?.dispose();
+    _threeJs.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(16),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Container(
+            color: AppTheme.surfaceColor,
+            key: ValueKey(_retryNumber),
+            child: _threeJs.build(),
+          ),
+          if (_isLoading && _error == null)
+            const ColoredBox(
+              color: Color(0xDD182421),
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    CircularProgressIndicator(),
+                    SizedBox(height: 12),
+                    Text('Downloading and rendering model...'),
+                  ],
+                ),
+              ),
+            ),
+          if (_error != null)
+            ColoredBox(
+              color: const Color(0xEE182421),
+              child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(18),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        _error!,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: AppTheme.errorColor),
+                      ),
+                      const SizedBox(height: 10),
+                      OutlinedButton.icon(
+                        onPressed: _retry,
+                        icon: const Icon(Icons.refresh),
+                        label: const Text('Retry model download'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          if (_rendererReady && _error == null)
+            Positioned(
+              right: 8,
+              top: 8,
+              child: IconButton.filledTonal(
+                tooltip: 'Reset model view',
+                onPressed: () {
+                  _controls?.reset();
+                  _controls?.update();
+                },
+                icon: const Icon(Icons.center_focus_strong),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}

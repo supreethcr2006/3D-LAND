@@ -62,5 +62,11 @@ def load_land_data(file_path):
         "polygon": polygon,
         "area": polygon.area,
         "perimeter": polygon.length,
-        "bounds": polygon.bounds
+        "bounds": polygon.bounds,
+        "plots": data.get("plots", []),
+        "road": data.get("road"),
+        "common_areas": data.get("common_areas", []),
+        "setbacks": data.get("setbacks"),
+        "extrusion_height": data.get("extrusion_height", 0.5),
+        "building_height": data.get("building_height"),
     }

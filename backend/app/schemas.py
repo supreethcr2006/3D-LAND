@@ -87,6 +87,19 @@ class LandGenerationRequest(BoundaryRequest):
         max_length=200,
         description="Display name for the land parcel.",
     )
+    plot_width: float | None = Field(default=None, gt=0, description="Requested plot width in metres.")
+    plot_length: float | None = Field(default=None, gt=0, description="Requested plot length in metres.")
+    min_plot_area: float | None = Field(default=None, ge=0, description="Minimum acceptable plot area.")
+    max_plot_area: float | None = Field(default=None, ge=0, description="Maximum acceptable plot area.")
+    road_width: float = Field(default=4.0, gt=0, description="Internal road width in metres.")
+    setback_distance: float = Field(default=1.0, ge=0, description="Setback distance in metres.")
+    open_space_percentage: float = Field(default=10.0, ge=0, le=100, description="Percentage reserved for parks or open space.")
+    preferred_orientation: Literal["auto", "normal", "rotated"] = Field(
+        default="auto",
+        description="Preferred plot orientation.",
+    )
+    extrusion_height: float = Field(default=0.5, gt=0, description="Land base extrusion height.")
+    building_height: float | None = Field(default=None, gt=0, description="Optional building/plot extrusion height.")
 
 
 class LandGenerationResult(BoundaryValidationResult):
@@ -94,4 +107,8 @@ class LandGenerationResult(BoundaryValidationResult):
     name: str = Field(description="Display name for the land parcel.")
     model_download_url: str = Field(
         description="API endpoint from which the generated GLB model can be downloaded."
+    )
+    layout: dict | None = Field(
+        default=None,
+        description="Complete geometry layout when subdivision parameters are supplied.",
     )

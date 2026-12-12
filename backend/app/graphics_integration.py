@@ -49,6 +49,9 @@ def generate_land_artifacts(
     boundary_result: dict[str, Any],
     land_id: str | None,
     name: str,
+    layout_payload: dict[str, Any] | None = None,
+    extrusion_height: float = 0.5,
+    building_height: float | None = None,
 ) -> str:
     normalized_id = normalize_land_id(land_id)
     if not GRAPHICS_SCRIPT.is_file():
@@ -73,7 +76,11 @@ def generate_land_artifacts(
         "coordinate_system": boundary_result["coordinate_system"],
         "units": boundary_result["units"],
         "boundary": boundary_result["local_coordinates"],
+        "extrusion_height": extrusion_height,
+        "building_height": building_height,
     }
+    if layout_payload is not None:
+        payload.update(layout_payload)
 
     json_created = False
     model_published = False

@@ -128,19 +128,18 @@ create graphics files, and responses do not expose local filesystem paths.
 
 ## Tests
 
-Install the test dependencies in the backend environment:
+From the repository root, run either suite with its explicit test directory:
 
 ```powershell
-Set-Location .\backend
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements-dev.txt
-python -m pytest -q tests
+python -m pytest -q backend/tests
+python -m pytest -q graphics-3d/tests
 ```
 
-The backend integration tests run the graphics CLI and verify the generated
-GLB. To run the graphics CLI tests separately:
+The root `pytest.ini` also discovers both suites when running:
 
 ```powershell
-Set-Location .\graphics-3d
-python -m pytest -q tests\test_main.py
+python -m pytest -q
 ```
+
+Use the project's existing Python environment with the backend development
+dependencies installed before running the tests.

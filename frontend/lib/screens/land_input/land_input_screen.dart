@@ -1,8 +1,8 @@
-
 import 'package:flutter/material.dart';
 
 import '../../core/theme/app_theme.dart';
-import '../../core/logic/land_planning_engine.dart';
+import '../../core/network/land_api_service.dart';
+import '../results/land_results_screen.dart';
 
 class LandInputScreen extends StatefulWidget {
   const LandInputScreen({super.key});
@@ -21,6 +21,12 @@ class _LandInputScreenState extends State<LandInputScreen> {
   final _plotLengthController = TextEditingController();
   final _plotWidthController = TextEditingController();
   final _roadWidthController = TextEditingController();
+  final _coordinatesController = TextEditingController();
+  final _setbackController = TextEditingController(text: '1');
+  final _openSpaceController = TextEditingController(text: '10');
+  bool _isSubmitting = false;
+  String? _error;
+  String _orientation = 'auto';
 
   @override
   void dispose() {
@@ -31,6 +37,9 @@ class _LandInputScreenState extends State<LandInputScreen> {
     _plotLengthController.dispose();
     _plotWidthController.dispose();
     _roadWidthController.dispose();
+    _coordinatesController.dispose();
+    _setbackController.dispose();
+    _openSpaceController.dispose();
 
     super.dispose();
   }
@@ -45,6 +54,9 @@ class _LandInputScreenState extends State<LandInputScreen> {
     required TextEditingController controller,
     required IconData icon,
     TextInputType keyboardType = TextInputType.text,
+    bool isRequired = true,
+    bool allowZero = false,
+    double? maximum,
   }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -61,15 +73,10 @@ class _LandInputScreenState extends State<LandInputScreen> {
         TextFormField(
           controller: controller,
           keyboardType: keyboardType,
-          style: const TextStyle(
-            color: AppTheme.textColor,
-          ),
+          style: const TextStyle(color: AppTheme.textColor),
           decoration: InputDecoration(
             hintText: hint,
-            prefixIcon: Icon(
-              icon,
-              color: AppTheme.secondaryColor,
-            ),
+            prefixIcon: Icon(icon, color: AppTheme.secondaryColor),
             filled: true,
             fillColor: AppTheme.surfaceColor,
             hintStyle: const TextStyle(
@@ -82,16 +89,22 @@ class _LandInputScreenState extends State<LandInputScreen> {
             ),
           ),
           validator: (value) {
-            if (value == null || value.trim().isEmpty) {
+            final text = value?.trim() ?? '';
+            if (isRequired && text.isEmpty) {
               return 'Please enter $label';
             }
 
             if (keyboardType ==
                 const TextInputType.numberWithOptions(decimal: true)) {
-              final number = double.tryParse(value.trim());
+              if (!isRequired && text.isEmpty) {
+                return null;
+              }
+              final number = double.tryParse(text);
 
-              if (number == null || number <= 0) {
-                return 'Enter a valid positive number';
+              if (number == null ||
+                  (allowZero ? number < 0 : number <= 0) ||
+                  (maximum != null && number > maximum)) {
+                return 'Enter a valid value within the supported range';
               }
             }
 
@@ -121,46 +134,9 @@ class _LandInputScreenState extends State<LandInputScreen> {
         const SizedBox(height: 5),
         Text(
           subtitle,
-          style: const TextStyle(
-            fontSize: 13,
-            color: AppTheme.secondaryColor,
-          ),
+          style: const TextStyle(fontSize: 13, color: AppTheme.secondaryColor),
         ),
       ],
-    );
-  }
-
-  // ------------------------------------------------------------
-  // RESULT ITEM
-  // ------------------------------------------------------------
-
-  Widget _buildResultItem(String label, String value) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: Text(
-              label,
-              style: const TextStyle(
-                color: AppTheme.secondaryColor,
-                fontSize: 13,
-              ),
-            ),
-          ),
-          const SizedBox(width: 12),
-          Text(
-            value,
-            textAlign: TextAlign.right,
-            style: const TextStyle(
-              color: AppTheme.textColor,
-              fontWeight: FontWeight.bold,
-              fontSize: 13,
-            ),
-          ),
-        ],
-      ),
     );
   }
 
@@ -168,131 +144,90 @@ class _LandInputScreenState extends State<LandInputScreen> {
   // SUBMIT FORM AND CALCULATE LAND PLAN
   // ------------------------------------------------------------
 
-  void _submitForm() {
+  Future<void> _submitForm() async {
     if (!_formKey.currentState!.validate()) {
       return;
     }
 
-    final landArea = double.parse(_areaController.text.trim());
-    final plotLength = double.parse(_plotLengthController.text.trim());
-    final plotWidth = double.parse(_plotWidthController.text.trim());
+    final coordinates = <List<double>>[];
+    final lines = _coordinatesController.text
+        .split(RegExp(r'[\r\n]+'))
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty);
+    for (final line in lines) {
+      if (line.toLowerCase() == 'longitude,latitude') continue;
+      final values = line.split(',');
+      if (values.length != 2) {
+        setState(() {
+          _error = 'Enter one longitude,latitude pair per line.';
+        });
+        return;
+      }
+      final longitude = double.tryParse(values[0].trim());
+      final latitude = double.tryParse(values[1].trim());
+      if (longitude == null ||
+          latitude == null ||
+          !longitude.isFinite ||
+          !latitude.isFinite ||
+          longitude < -180 ||
+          longitude > 180 ||
+          latitude < -90 ||
+          latitude > 90) {
+        setState(() {
+          _error =
+              'Coordinates must be valid EPSG:4326 longitude,latitude values.';
+        });
+        return;
+      }
+      coordinates.add([longitude, latitude]);
+    }
+    if (coordinates.length < 3) {
+      setState(() {
+        _error = 'Enter at least three boundary points (four rows including closure).';
+      });
+      return;
+    }
+    if (coordinates.first[0] != coordinates.last[0] ||
+        coordinates.first[1] != coordinates.last[1]) {
+      coordinates.add(List<double>.from(coordinates.first));
+    }
 
-    final result = LandPlanningEngine.calculate(
-      totalLandArea: landArea,
-      plotLength: plotLength,
-      plotWidth: plotWidth,
-      openSpacePercentage: 10,
+    final requirements = LandPlanningRequirements(
+      plotWidth: double.parse(_plotWidthController.text.trim()),
+      plotLength: double.parse(_plotLengthController.text.trim()),
+      roadWidth: double.parse(_roadWidthController.text.trim()),
+      setbackDistance: double.parse(_setbackController.text.trim()),
+      openSpacePercentage: double.parse(_openSpaceController.text.trim()),
+      preferredOrientation: _orientation,
     );
-
-    showDialog(
-      context: context,
-      builder: (context) {
-        return AlertDialog(
-          backgroundColor: AppTheme.surfaceColor,
-          title: const Text(
-            'Planning Estimate',
-            style: TextStyle(
-              color: AppTheme.textColor,
-              fontWeight: FontWeight.bold,
-            ),
+    setState(() {
+      _isSubmitting = true;
+      _error = null;
+    });
+    try {
+      final result = await LandApiService.instance.createLand(
+        coordinates: coordinates,
+        name: _projectNameController.text.trim(),
+        requirements: requirements,
+      );
+      if (!mounted) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => LandResultsScreen(
+            result: result,
+            coordinates: coordinates,
+            requirements: requirements,
           ),
-          content: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _buildResultItem(
-                  'Project Name',
-                  _projectNameController.text,
-                ),
-                _buildResultItem(
-                  'Total Land Area',
-                  '${result.totalLandArea.toStringAsFixed(2)} m²',
-                ),
-                _buildResultItem(
-                  'Open Space Area',
-                  '${result.openSpaceArea.toStringAsFixed(2)} m²',
-                ),
-                _buildResultItem(
-                  'Remaining Area',
-                  '${result.remainingArea.toStringAsFixed(2)} m²',
-                ),
-                _buildResultItem(
-                  'Individual Plot Area',
-                  '${result.individualPlotArea.toStringAsFixed(2)} m²',
-                ),
-                _buildResultItem(
-                  'Estimated Plots',
-                  '${result.estimatedPlots}',
-                ),
-                _buildResultItem(
-                  'Plot Area Utilization',
-                  '${result.plotAreaUtilization.toStringAsFixed(2)}%',
-                ),
-
-                const SizedBox(height: 16),
-
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: Colors.orange.withOpacity(0.12),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'Important Notice',
-                        style: TextStyle(
-                          color: Colors.orange,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      ...result.warnings.map(
-                        (warning) => Padding(
-                          padding: const EdgeInsets.only(bottom: 6),
-                          child: Text(
-                            warning,
-                            style: const TextStyle(
-                              color: AppTheme.textColor,
-                              fontSize: 12,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () {
-                Navigator.pop(context);
-              },
-              child: const Text('Edit Details'),
-            ),
-            ElevatedButton(
-              onPressed: () {
-                Navigator.pop(context);
-
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text(
-                      'Planning calculation completed!',
-                    ),
-                  ),
-                );
-              },
-              child: const Text('Continue'),
-            ),
-          ],
-        );
-      },
-    );
+        ),
+      );
+    } on LandApiException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } catch (error) {
+      if (mounted)
+        setState(() => _error = 'Could not generate the layout: $error');
+    } finally {
+      if (mounted) setState(() => _isSubmitting = false);
+    }
   }
 
   // ------------------------------------------------------------
@@ -302,9 +237,7 @@ class _LandInputScreenState extends State<LandInputScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Land Details'),
-      ),
+      appBar: AppBar(title: const Text('Land Details')),
       body: SafeArea(
         child: Form(
           key: _formKey,
@@ -343,7 +276,6 @@ class _LandInputScreenState extends State<LandInputScreen> {
                 // ------------------------------------------------
                 // PROJECT INFORMATION
                 // ------------------------------------------------
-
                 _buildSectionTitle(
                   'Project Information',
                   'Give your land project a name.',
@@ -360,13 +292,53 @@ class _LandInputScreenState extends State<LandInputScreen> {
 
                 const SizedBox(height: 28),
 
+                _buildSectionTitle(
+                  'Land Boundary',
+                  'Enter geographic boundary coordinates as longitude,latitude, one pair per line.',
+                ),
+                const SizedBox(height: 18),
+                TextFormField(
+                  controller: _coordinatesController,
+                  minLines: 4,
+                  maxLines: 7,
+                  keyboardType: TextInputType.multiline,
+                  style: const TextStyle(color: AppTheme.textColor),
+                  decoration: InputDecoration(
+                    hintText: 'longitude,latitude\n77.5945,12.9715\n77.5955,12.9715\n77.5955,12.9725',
+                    filled: true,
+                    fillColor: AppTheme.surfaceColor,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                  validator: (value) => value == null || value.trim().isEmpty
+                      ? 'Enter the land boundary coordinates'
+                      : null,
+                ),
+                if (_error != null) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppTheme.errorColor.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      _error!,
+                      style: const TextStyle(color: AppTheme.errorColor),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 28),
+
                 // ------------------------------------------------
                 // LAND DIMENSIONS
                 // ------------------------------------------------
-
                 _buildSectionTitle(
                   'Land Dimensions',
-                  'Enter the approximate land measurements in metres.',
+                  'Optional reference measurements; the submitted boundary determines the actual area.',
                 ),
 
                 const SizedBox(height: 18),
@@ -376,8 +348,8 @@ class _LandInputScreenState extends State<LandInputScreen> {
                   hint: 'e.g. 5000',
                   controller: _areaController,
                   icon: Icons.square_foot,
-                  keyboardType:
-                      const TextInputType.numberWithOptions(
+                  isRequired: false,
+                  keyboardType: const TextInputType.numberWithOptions(
                     decimal: true,
                   ),
                 ),
@@ -392,8 +364,8 @@ class _LandInputScreenState extends State<LandInputScreen> {
                         hint: 'e.g. 100',
                         controller: _lengthController,
                         icon: Icons.straighten,
-                        keyboardType:
-                            const TextInputType.numberWithOptions(
+                        isRequired: false,
+                        keyboardType: const TextInputType.numberWithOptions(
                           decimal: true,
                         ),
                       ),
@@ -405,8 +377,8 @@ class _LandInputScreenState extends State<LandInputScreen> {
                         hint: 'e.g. 50',
                         controller: _widthController,
                         icon: Icons.square_foot,
-                        keyboardType:
-                            const TextInputType.numberWithOptions(
+                        isRequired: false,
+                        keyboardType: const TextInputType.numberWithOptions(
                           decimal: true,
                         ),
                       ),
@@ -419,7 +391,6 @@ class _LandInputScreenState extends State<LandInputScreen> {
                 // ------------------------------------------------
                 // PLOT REQUIREMENTS
                 // ------------------------------------------------
-
                 _buildSectionTitle(
                   'Plot Requirements',
                   'Specify the preferred dimensions of individual plots.',
@@ -435,8 +406,7 @@ class _LandInputScreenState extends State<LandInputScreen> {
                         hint: 'e.g. 15',
                         controller: _plotLengthController,
                         icon: Icons.straighten,
-                        keyboardType:
-                            const TextInputType.numberWithOptions(
+                        keyboardType: const TextInputType.numberWithOptions(
                           decimal: true,
                         ),
                       ),
@@ -448,8 +418,7 @@ class _LandInputScreenState extends State<LandInputScreen> {
                         hint: 'e.g. 10',
                         controller: _plotWidthController,
                         icon: Icons.square_foot,
-                        keyboardType:
-                            const TextInputType.numberWithOptions(
+                        keyboardType: const TextInputType.numberWithOptions(
                           decimal: true,
                         ),
                       ),
@@ -462,7 +431,6 @@ class _LandInputScreenState extends State<LandInputScreen> {
                 // ------------------------------------------------
                 // INFRASTRUCTURE REQUIREMENTS
                 // ------------------------------------------------
-
                 _buildSectionTitle(
                   'Infrastructure Requirements',
                   'Set the preferred road width.',
@@ -475,10 +443,52 @@ class _LandInputScreenState extends State<LandInputScreen> {
                   hint: 'e.g. 9',
                   controller: _roadWidthController,
                   icon: Icons.add_road,
-                  keyboardType:
-                      const TextInputType.numberWithOptions(
+                  keyboardType: const TextInputType.numberWithOptions(
                     decimal: true,
                   ),
+                ),
+
+                const SizedBox(height: 18),
+                _buildInputField(
+                  label: 'Setback Distance (m)',
+                  hint: 'e.g. 1',
+                  controller: _setbackController,
+                  icon: Icons.border_outer,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  allowZero: true,
+                ),
+                const SizedBox(height: 18),
+                _buildInputField(
+                  label: 'Open Space (%)',
+                  hint: '0 to 100',
+                  controller: _openSpaceController,
+                  icon: Icons.park_outlined,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  allowZero: true,
+                  maximum: 100,
+                ),
+                const SizedBox(height: 18),
+                DropdownButtonFormField<String>(
+                  value: _orientation,
+                  decoration: const InputDecoration(
+                    labelText: 'Plot orientation',
+                  ),
+                  items: const [
+                    DropdownMenuItem(value: 'auto', child: Text('Automatic')),
+                    DropdownMenuItem(value: 'normal', child: Text('Normal')),
+                    DropdownMenuItem(value: 'rotated', child: Text('Rotated')),
+                  ],
+                  onChanged: _isSubmitting
+                      ? null
+                      : (value) {
+                          if (value != null) {
+                            setState(() => _orientation = value);
+                          }
+                        },
                 ),
 
                 const SizedBox(height: 32),
@@ -486,17 +496,19 @@ class _LandInputScreenState extends State<LandInputScreen> {
                 // ------------------------------------------------
                 // CONTINUE BUTTON
                 // ------------------------------------------------
-
                 SizedBox(
                   width: double.infinity,
                   height: 54,
                   child: ElevatedButton.icon(
-                    onPressed: _submitForm,
-                    icon: const Icon(
-                      Icons.arrow_forward_rounded,
-                    ),
-                    label: const Text(
-                      'Continue',
+                    onPressed: _isSubmitting ? null : _submitForm,
+                    icon: _isSubmitting
+                        ? const SizedBox.square(
+                            dimension: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.view_in_ar),
+                    label: Text(
+                      _isSubmitting ? 'Generating...' : 'Generate Layout',
                       style: TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.bold,

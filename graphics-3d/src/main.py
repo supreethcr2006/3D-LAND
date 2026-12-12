@@ -3,7 +3,12 @@ import argparse
 from pathlib import Path
 
 from coordinate_utils import load_land_data
-from land_model import create_3d_land, export_3d_land
+from land_model import (
+    create_3d_land,
+    create_layout_scene,
+    export_3d_land,
+    export_3d_scene,
+)
 
 
 # Project directories
@@ -38,10 +43,24 @@ def generate_land_model(input_filename, output_filename=None):
         assert abs(land["perimeter"] - land["expected_perimeter"]) < 0.001
 
     # Generate 3D model
-    mesh = create_3d_land(
-        land["polygon"],
-        thickness=THICKNESS
-    )
+    has_layout = bool(land["plots"] or land["road"])
+    if has_layout:
+        scene = create_layout_scene(
+            land["polygon"],
+            land["plots"],
+            land["road"],
+            land["common_areas"],
+            land["extrusion_height"],
+            land["building_height"],
+            land["setbacks"],
+        )
+        mesh = None
+    else:
+        scene = None
+        mesh = create_3d_land(
+            land["polygon"],
+            thickness=land["extrusion_height"] or THICKNESS,
+        )
 
     print("\n3D model generated successfully.")
 
@@ -51,12 +70,16 @@ def generate_land_model(input_filename, output_filename=None):
         if output_filename is not None
         else OUTPUT_DIR / f"{land['land_id'].lower()}_model.glb"
     )
-    export_3d_land(mesh, output_file)
+    if scene is not None:
+        export_3d_scene(scene, output_file)
+    else:
+        export_3d_land(mesh, output_file)
 
-    print("\n3D model details:")
-    print(f"Vertices: {len(mesh.vertices)}")
-    print(f"Faces: {len(mesh.faces)}")
-    print(f"Volume: {mesh.volume} cubic metres")
+    if mesh is not None:
+        print("\n3D model details:")
+        print(f"Vertices: {len(mesh.vertices)}")
+        print(f"Faces: {len(mesh.faces)}")
+        print(f"Volume: {mesh.volume} cubic metres")
 
     print("\nMODEL GENERATION COMPLETED!")
     return output_file

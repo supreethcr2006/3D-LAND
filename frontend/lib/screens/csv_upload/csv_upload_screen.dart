@@ -1,11 +1,13 @@
-
 import 'dart:convert';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
+import '../../core/network/land_api_service.dart';
 import '../../core/theme/app_theme.dart';
+import '../results/land_results_screen.dart';
 
 class CsvUploadScreen extends StatefulWidget {
   const CsvUploadScreen({super.key});
@@ -22,9 +24,28 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
 
   bool isValid = false;
   bool isLoading = false;
+  bool isGenerating = false;
+  List<List<double>> boundaryCoordinates = [];
 
-  double landArea = 0;
-  double perimeter = 0;
+  String? generationError;
+  final _nameController = TextEditingController(text: 'Survey Parcel');
+  final _plotWidthController = TextEditingController(text: '10');
+  final _plotLengthController = TextEditingController(text: '15');
+  final _roadWidthController = TextEditingController(text: '4');
+  final _setbackController = TextEditingController(text: '1');
+  final _openSpaceController = TextEditingController(text: '10');
+  String _orientation = 'auto';
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _plotWidthController.dispose();
+    _plotLengthController.dispose();
+    _roadWidthController.dispose();
+    _setbackController.dispose();
+    _openSpaceController.dispose();
+    super.dispose();
+  }
 
   Future<void> _selectFile() async {
     try {
@@ -39,17 +60,14 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
         isLoading = true;
         selectedFileName = file.name;
         points = [];
+        boundaryCoordinates = [];
         validationMessage = null;
         isValid = false;
-        landArea = 0;
-        perimeter = 0;
+        generationError = null;
       });
 
       final bytes = await file.readAsBytes();
-      final content = utf8.decode(
-        bytes,
-        allowMalformed: true,
-      );
+      final content = utf8.decode(bytes);
 
       if (!mounted) return;
 
@@ -75,9 +93,7 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
       final char = line[i];
 
       if (char == '"') {
-        if (insideQuotes &&
-            i + 1 < line.length &&
-            line[i + 1] == '"') {
+        if (insideQuotes && i + 1 < line.length && line[i + 1] == '"') {
           buffer.write('"');
           i++;
         } else {
@@ -101,51 +117,49 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
         .where((line) => line.trim().isNotEmpty)
         .toList();
 
-    if (lines.length < 2) {
-      _setError('CSV must contain a header and coordinate rows.');
+    if (lines.isEmpty) {
+      _setError('CSV must contain longitude and latitude coordinate rows.');
       return;
     }
 
-    final headers = _parseCsvLine(lines.first)
+    final firstRow = _parseCsvLine(lines.first.replaceFirst('\uFEFF', ''))
         .map((value) => value.trim().toLowerCase())
         .toList();
-
-    final xIndex = headers.indexWhere(
-      (value) => ['x', 'easting'].contains(value),
-    );
-
-    final yIndex = headers.indexWhere(
-      (value) => ['y', 'northing'].contains(value),
-    );
-
-    if (xIndex == -1 || yIndex == -1) {
-      _setError('Missing X and Y coordinate columns.');
-      return;
-    }
-
+    final hasHeader =
+        firstRow.length == 2 &&
+        firstRow[0] == 'longitude' &&
+        firstRow[1] == 'latitude';
+    final startIndex = hasHeader ? 1 : 0;
     final parsedPoints = <Offset>[];
+    final parsedCoordinates = <List<double>>[];
 
-    for (int i = 1; i < lines.length; i++) {
+    for (int i = startIndex; i < lines.length; i++) {
       final values = _parseCsvLine(lines[i]);
 
-      if (values.length <= xIndex ||
-          values.length <= yIndex) {
-        _setError('Invalid CSV structure at row ${i + 1}.');
+      if (values.length != 2) {
+        _setError('CSV row ${i + 1} must contain longitude and latitude.');
         return;
       }
 
-      final x = double.tryParse(values[xIndex].trim());
-      final y = double.tryParse(values[yIndex].trim());
+      final longitude = double.tryParse(values[0].trim());
+      final latitude = double.tryParse(values[1].trim());
 
-      if (x == null ||
-          y == null ||
-          !x.isFinite ||
-          !y.isFinite) {
-        _setError('Invalid coordinate at row ${i + 1}.');
+      if (longitude == null ||
+          latitude == null ||
+          !longitude.isFinite ||
+          !latitude.isFinite ||
+          longitude < -180 ||
+          longitude > 180 ||
+          latitude < -90 ||
+          latitude > 90) {
+        _setError(
+          'Row ${i + 1} must contain valid EPSG:4326 longitude and latitude.',
+        );
         return;
       }
 
-      parsedPoints.add(Offset(x, y));
+      parsedPoints.add(Offset(longitude, latitude));
+      parsedCoordinates.add([longitude, latitude]);
     }
 
     if (parsedPoints.length < 3) {
@@ -153,64 +167,115 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
       return;
     }
 
-    // Shoelace formula for polygon area.
-    double area = 0;
-
-    for (int i = 0; i < parsedPoints.length; i++) {
-      final current = parsedPoints[i];
-      final next = parsedPoints[(i + 1) % parsedPoints.length];
-
-      area += current.dx * next.dy -
-          next.dx * current.dy;
-    }
-
-    area = area.abs() / 2;
-
-    if (area <= 0) {
-      _setError('The boundary points do not form a valid area.');
-      return;
-    }
-
-    // Calculate polygon perimeter.
-    double totalPerimeter = 0;
-
-    for (int i = 0; i < parsedPoints.length; i++) {
-      final current = parsedPoints[i];
-      final next = parsedPoints[(i + 1) % parsedPoints.length];
-
-      final dx = next.dx - current.dx;
-      final dy = next.dy - current.dy;
-
-      totalPerimeter += sqrt(dx * dx + dy * dy);
+    if (parsedCoordinates.first[0] != parsedCoordinates.last[0] ||
+        parsedCoordinates.first[1] != parsedCoordinates.last[1]) {
+      parsedCoordinates.add(List<double>.from(parsedCoordinates.first));
     }
 
     setState(() {
       points = parsedPoints;
-      landArea = area;
-      perimeter = totalPerimeter;
+      boundaryCoordinates = parsedCoordinates;
       isValid = true;
 
-      validationMessage =
-          'CSV validated successfully! '
-          '${parsedPoints.length} boundary points found.';
+      validationMessage = 'Coordinate rows parsed. The backend will validate the boundary and generate measurements.';
     });
   }
 
   void _setError(String message) {
     setState(() {
       points = [];
+      boundaryCoordinates = [];
       isValid = false;
-      landArea = 0;
-      perimeter = 0;
       validationMessage = message;
     });
+  }
+
+  Future<void> _generateFromSurvey() async {
+    final requirementsValues = [
+      _plotWidthController,
+      _plotLengthController,
+      _roadWidthController,
+      _setbackController,
+      _openSpaceController,
+    ].map((controller) => double.tryParse(controller.text.trim())).toList();
+    if (requirementsValues.any((value) => value == null || !value.isFinite)) {
+      setState(
+        () => generationError = 'Enter valid numeric planning requirements.',
+      );
+      return;
+    }
+    if (requirementsValues[0]! <= 0 ||
+        requirementsValues[1]! <= 0 ||
+        requirementsValues[2]! <= 0 ||
+        requirementsValues[3]! < 0 ||
+        requirementsValues[4]! < 0 ||
+        requirementsValues[4]! > 100) {
+      setState(() {
+        generationError = 'Plot and road dimensions must be positive; setback must be non-negative and open space between 0 and 100%.';
+      });
+      return;
+    }
+    final requirements = LandPlanningRequirements(
+      plotWidth: requirementsValues[0]!,
+      plotLength: requirementsValues[1]!,
+      roadWidth: requirementsValues[2]!,
+      setbackDistance: requirementsValues[3]!,
+      openSpacePercentage: requirementsValues[4]!,
+      preferredOrientation: _orientation,
+    );
+    final csv = StringBuffer('longitude,latitude\n');
+    for (final coordinate in boundaryCoordinates) {
+      csv.writeln('${coordinate[0]},${coordinate[1]}');
+    }
+    setState(() {
+      isGenerating = true;
+      generationError = null;
+    });
+    try {
+      final result = await LandApiService.instance.createLandFromCsv(
+        filename: selectedFileName ?? 'survey.csv',
+        bytes: Uint8List.fromList(utf8.encode(csv.toString())),
+        name: _nameController.text.trim().isEmpty
+            ? 'Survey Parcel'
+            : _nameController.text.trim(),
+        requirements: requirements,
+      );
+      if (!mounted) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => LandResultsScreen(
+            result: result,
+            coordinates: boundaryCoordinates,
+            requirements: requirements,
+          ),
+        ),
+      );
+    } on LandApiException catch (error) {
+      if (mounted) setState(() => generationError = error.message);
+    } catch (error) {
+      if (mounted) {
+        setState(
+          () => generationError = 'Could not generate the layout: $error',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => isGenerating = false);
+    }
   }
 
   void _showMessage(String message) {
     if (!mounted) return;
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message)),
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Widget _planningField(String label, TextEditingController controller) {
+    return TextField(
+      controller: controller,
+      enabled: !isGenerating,
+      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      decoration: InputDecoration(labelText: label, isDense: true),
     );
   }
 
@@ -227,11 +292,7 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
       ),
       child: Row(
         children: [
-          Icon(
-            icon,
-            color: AppTheme.primaryColor,
-            size: 26,
-          ),
+          Icon(icon, color: AppTheme.primaryColor, size: 26),
           const SizedBox(width: 14),
           Expanded(
             child: Column(
@@ -260,60 +321,6 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
     );
   }
 
-  Widget _buildResultCard({
-    required IconData icon,
-    required String title,
-    required String value,
-    required String unit,
-  }) {
-    return Expanded(
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: AppTheme.surfaceColor,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: AppTheme.primaryColor.withValues(alpha: 0.35),
-          ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Icon(
-              icon,
-              color: AppTheme.primaryColor,
-              size: 25,
-            ),
-            const SizedBox(height: 12),
-            Text(
-              title,
-              style: const TextStyle(
-                color: AppTheme.secondaryColor,
-                fontSize: 12,
-              ),
-            ),
-            const SizedBox(height: 7),
-            Text(
-              value,
-              style: const TextStyle(
-                color: AppTheme.textColor,
-                fontSize: 20,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            Text(
-              unit,
-              style: const TextStyle(
-                color: AppTheme.secondaryColor,
-                fontSize: 11,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget _buildCoordinatePreview() {
     return Container(
       width: double.infinity,
@@ -337,7 +344,7 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
               ),
               Expanded(
                 child: Text(
-                  'X',
+                  'Longitude',
                   style: TextStyle(
                     color: AppTheme.primaryColor,
                     fontWeight: FontWeight.bold,
@@ -346,7 +353,7 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
               ),
               Expanded(
                 child: Text(
-                  'Y',
+                  'Latitude',
                   style: TextStyle(
                     color: AppTheme.primaryColor,
                     fontWeight: FontWeight.bold,
@@ -364,25 +371,19 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
                   Expanded(
                     child: Text(
                       '${entry.key + 1}',
-                      style: const TextStyle(
-                        color: AppTheme.textColor,
-                      ),
+                      style: const TextStyle(color: AppTheme.textColor),
                     ),
                   ),
                   Expanded(
                     child: Text(
                       entry.value.dx.toString(),
-                      style: const TextStyle(
-                        color: AppTheme.textColor,
-                      ),
+                      style: const TextStyle(color: AppTheme.textColor),
                     ),
                   ),
                   Expanded(
                     child: Text(
                       entry.value.dy.toString(),
-                      style: const TextStyle(
-                        color: AppTheme.textColor,
-                      ),
+                      style: const TextStyle(color: AppTheme.textColor),
                     ),
                   ),
                 ],
@@ -401,19 +402,14 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
       decoration: BoxDecoration(
         color: AppTheme.surfaceColor,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: AppTheme.primaryColor.withValues(alpha: 0.3),
-        ),
+        border: Border.all(color: AppTheme.primaryColor.withValues(alpha: 0.3)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Row(
             children: [
-              Icon(
-                Icons.grid_on_rounded,
-                color: AppTheme.primaryColor,
-              ),
+              Icon(Icons.grid_on_rounded, color: AppTheme.primaryColor),
               SizedBox(width: 9),
               Text(
                 '2D Land Boundary',
@@ -428,49 +424,30 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
           const SizedBox(height: 8),
           const Text(
             'Automatically generated from uploaded coordinates',
-            style: TextStyle(
-              color: AppTheme.secondaryColor,
-              fontSize: 11,
-            ),
+            style: TextStyle(color: AppTheme.secondaryColor, fontSize: 11),
           ),
           const SizedBox(height: 14),
           SizedBox(
             height: 260,
             width: double.infinity,
-            child: CustomPaint(
-              painter: _BoundaryPainter(points: points),
-            ),
+            child: CustomPaint(painter: _BoundaryPainter(points: points)),
           ),
           const SizedBox(height: 10),
           const Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(
-                Icons.circle,
-                color: AppTheme.primaryColor,
-                size: 10,
-              ),
+              Icon(Icons.circle, color: AppTheme.primaryColor, size: 10),
               SizedBox(width: 6),
               Text(
                 'Boundary points',
-                style: TextStyle(
-                  color: AppTheme.secondaryColor,
-                  fontSize: 11,
-                ),
+                style: TextStyle(color: AppTheme.secondaryColor, fontSize: 11),
               ),
               SizedBox(width: 18),
-              Icon(
-                Icons.crop_square,
-                color: AppTheme.primaryColor,
-                size: 14,
-              ),
+              Icon(Icons.crop_square, color: AppTheme.primaryColor, size: 14),
               SizedBox(width: 6),
               Text(
                 'Land boundary',
-                style: TextStyle(
-                  color: AppTheme.secondaryColor,
-                  fontSize: 11,
-                ),
+                style: TextStyle(color: AppTheme.secondaryColor, fontSize: 11),
               ),
             ],
           ),
@@ -482,9 +459,7 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Survey CSV Upload'),
-      ),
+      appBar: AppBar(title: const Text('Survey CSV Upload')),
       body: SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(20),
@@ -597,15 +572,11 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
                       Expanded(
                         child: Text(
                           selectedFileName!,
-                          style: const TextStyle(
-                            color: AppTheme.textColor,
-                          ),
+                          style: const TextStyle(color: AppTheme.textColor),
                         ),
                       ),
                       Icon(
-                        isValid
-                            ? Icons.check_circle
-                            : Icons.info_outline,
+                        isValid ? Icons.check_circle : Icons.info_outline,
                         color: isValid
                             ? AppTheme.primaryColor
                             : AppTheme.secondaryColor,
@@ -644,43 +615,130 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
 
               if (isValid) ...[
                 const Text(
-                  'Land Measurements',
+                  'Subdivision requirements',
                   style: TextStyle(
                     color: AppTheme.textColor,
                     fontSize: 19,
                     fontWeight: FontWeight.bold,
                   ),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
+                _planningField('Project name', _nameController),
+                const SizedBox(height: 10),
                 Row(
                   children: [
-                    _buildResultCard(
-                      icon: Icons.square_foot_rounded,
-                      title: 'Land Area',
-                      value: landArea.toStringAsFixed(2),
-                      unit: 'square metres (m²)',
+                    Expanded(
+                      child: _planningField(
+                        'Plot width (m)',
+                        _plotWidthController,
+                      ),
                     ),
                     const SizedBox(width: 12),
-                    _buildResultCard(
-                      icon: Icons.straighten_rounded,
-                      title: 'Perimeter',
-                      value: perimeter.toStringAsFixed(2),
-                      unit: 'metres (m)',
+                    Expanded(
+                      child: _planningField(
+                        'Plot length (m)',
+                        _plotLengthController,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _planningField(
+                        'Road width (m)',
+                        _roadWidthController,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: _planningField('Setback (m)', _setbackController),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _planningField(
+                        'Open space (%)',
+                        _openSpaceController,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        value: _orientation,
+                        decoration: const InputDecoration(
+                          labelText: 'Orientation',
+                        ),
+                        items: const [
+                          DropdownMenuItem(
+                            value: 'auto',
+                            child: Text('Automatic'),
+                          ),
+                          DropdownMenuItem(
+                            value: 'normal',
+                            child: Text('Normal'),
+                          ),
+                          DropdownMenuItem(
+                            value: 'rotated',
+                            child: Text('Rotated'),
+                          ),
+                        ],
+                        onChanged: isGenerating
+                            ? null
+                            : (value) {
+                                if (value != null) {
+                                  setState(() => _orientation = value);
+                                }
+                              },
+                      ),
                     ),
                   ],
                 ),
                 const SizedBox(height: 12),
+                if (generationError != null) ...[
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppTheme.errorColor.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      generationError!,
+                      style: const TextStyle(color: AppTheme.errorColor),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    onPressed: isGenerating ? null : _generateFromSurvey,
+                    icon: isGenerating
+                        ? const SizedBox.square(
+                            dimension: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.view_in_ar),
+                    label: Text(
+                      isGenerating ? 'Generating...' : 'Generate Layout',
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
                 _buildInfoCard(
                   icon: Icons.location_on_outlined,
-                  title: 'Boundary Points',
-                  description: '${points.length} points detected',
+                  title: 'Boundary points',
+                  description:
+                      '${points.length} coordinates parsed; backend measurements appear with generated results.',
                 ),
                 const SizedBox(height: 24),
-
-                // NEW: 2D boundary visualization.
                 _buildBoundaryVisualization(),
                 const SizedBox(height: 24),
-
                 const Text(
                   'Coordinate Preview',
                   style: TextStyle(
@@ -706,15 +764,15 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
 
               _buildInfoCard(
                 icon: Icons.table_chart_rounded,
-                title: 'Coordinate Columns',
-                description: 'Include X and Y coordinate columns.',
+                title: 'Coordinate columns',
+                description: 'Use longitude,latitude in EPSG:4326 order. Optional header: longitude,latitude.',
               ),
               const SizedBox(height: 12),
 
               _buildInfoCard(
                 icon: Icons.format_list_numbered_rounded,
                 title: 'Boundary Points',
-                description: 'Include at least three boundary points.',
+                description: 'Include at least three corners; the closing coordinate is added automatically.',
               ),
               const SizedBox(height: 12),
 
@@ -749,11 +807,9 @@ class _BoundaryPainter extends CustomPainter {
 
     // Draw background grid.
     for (int i = 0; i <= 5; i++) {
-      final x = padding +
-          (size.width - padding * 2) * i / 5;
+      final x = padding + (size.width - padding * 2) * i / 5;
 
-      final y = padding +
-          (size.height - padding * 2) * i / 5;
+      final y = padding + (size.height - padding * 2) * i / 5;
 
       canvas.drawLine(
         Offset(x, padding),
@@ -798,14 +854,10 @@ class _BoundaryPainter extends CustomPainter {
     }).toList();
 
     // Create closed polygon path.
-    final path = Path()
-      ..moveTo(screenPoints.first.dx, screenPoints.first.dy);
+    final path = Path()..moveTo(screenPoints.first.dx, screenPoints.first.dy);
 
     for (int i = 1; i < screenPoints.length; i++) {
-      path.lineTo(
-        screenPoints[i].dx,
-        screenPoints[i].dy,
-      );
+      path.lineTo(screenPoints[i].dx, screenPoints[i].dy);
     }
 
     path.close();
@@ -856,49 +908,31 @@ class _BoundaryPainter extends CustomPainter {
 
       textPainter.layout();
 
-      textPainter.paint(
-        canvas,
-        Offset(
-          point.dx + 9,
-          point.dy - 19,
-        ),
-      );
+      textPainter.paint(canvas, Offset(point.dx + 9, point.dy - 19));
     }
 
     // Show X and Y axis labels.
     final axisPainter = TextPainter(
       text: const TextSpan(
         text: 'X  →',
-        style: TextStyle(
-          color: AppTheme.secondaryColor,
-          fontSize: 11,
-        ),
+        style: TextStyle(color: AppTheme.secondaryColor, fontSize: 11),
       ),
       textDirection: TextDirection.ltr,
     );
 
     axisPainter.layout();
-    axisPainter.paint(
-      canvas,
-      Offset(size.width - 40, size.height - 20),
-    );
+    axisPainter.paint(canvas, Offset(size.width - 40, size.height - 20));
 
     final yPainter = TextPainter(
       text: const TextSpan(
         text: 'Y ↑',
-        style: TextStyle(
-          color: AppTheme.secondaryColor,
-          fontSize: 11,
-        ),
+        style: TextStyle(color: AppTheme.secondaryColor, fontSize: 11),
       ),
       textDirection: TextDirection.ltr,
     );
 
     yPainter.layout();
-    yPainter.paint(
-      canvas,
-      const Offset(4, 8),
-    );
+    yPainter.paint(canvas, const Offset(4, 8));
   }
 
   @override

@@ -32,27 +32,21 @@ class LandPlanningEngine {
     required double openSpacePercentage,
     int? targetPlots,
   }) {
-    final openSpaceArea =
-        totalLandArea * openSpacePercentage / 100;
+    final openSpaceArea = totalLandArea * openSpacePercentage / 100;
 
-    final remainingArea =
-        totalLandArea - openSpaceArea;
+    final remainingArea = totalLandArea - openSpaceArea;
 
-    final individualPlotArea =
-        plotLength * plotWidth;
+    final individualPlotArea = plotLength * plotWidth;
 
-    final estimatedPlots =
-        individualPlotArea > 0
-            ? (remainingArea / individualPlotArea).floor()
-            : 0;
+    final estimatedPlots = individualPlotArea > 0
+        ? (remainingArea / individualPlotArea).floor()
+        : 0;
 
-    final targetFeasible =
-        targetPlots == null || targetPlots <= estimatedPlots;
+    final targetFeasible = targetPlots == null || targetPlots <= estimatedPlots;
 
-    final plotAreaUtilization =
-        totalLandArea > 0
-            ? (estimatedPlots * individualPlotArea / totalLandArea) * 100
-            : 0.0;
+    final plotAreaUtilization = totalLandArea > 0
+        ? (estimatedPlots * individualPlotArea / totalLandArea) * 100
+        : 0.0;
 
     final warnings = <String>[];
 
@@ -68,9 +62,7 @@ class LandPlanningEngine {
     }
 
     if (openSpacePercentage < 0 || openSpacePercentage > 100) {
-      warnings.add(
-        'Open space percentage must be between 0 and 100.',
-      );
+      warnings.add('Open space percentage must be between 0 and 100.');
     }
 
     String feasibilityStatus;

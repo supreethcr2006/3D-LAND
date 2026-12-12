@@ -444,13 +444,44 @@ def subdivide_land_with_roads_and_setbacks(
     plot_length: float,
     road_width: float,
     setback_distance: float,
+    open_space_percentage: float = 0.0,
+    preferred_orientation: str = "auto",
 ) -> dict:
     """Generate non-overlapping rectangular plots in the available land."""
     plot_width, plot_length = _validated_dimensions(plot_width, plot_length)
 
     land = _validated_land(boundary)
     layout = plan_roads_and_setbacks(boundary, road_width, setback_distance)
-    available = layout["available_geometry"]
+    available_geometry = layout["available_geometry"]
+
+    if not isfinite(open_space_percentage):
+        raise ValueError("Open-space percentage must be finite.")
+    if open_space_percentage < 0 or open_space_percentage > 100:
+        raise ValueError("Open-space percentage must be between 0 and 100.")
+    if preferred_orientation not in {"auto", "normal", "rotated"}:
+        raise ValueError("Preferred orientation must be auto, normal, or rotated.")
+
+    park_geometry = Polygon()
+    park_area = 0.0
+    if open_space_percentage > 0 and not available_geometry.is_empty:
+        target_park_area = available_geometry.area * open_space_percentage / 100.0
+        min_x, min_y, max_x, max_y = available_geometry.bounds
+        height = max_y - min_y
+        if height > 0:
+            reserve_width = min(max_x - min_x, target_park_area / height)
+            park_candidate = box(
+                min_x,
+                min_y,
+                min_x + reserve_width,
+                max_y,
+            ).intersection(available_geometry)
+            if not park_candidate.is_empty:
+                park_geometry = park_candidate
+                park_area = float(park_candidate.area)
+
+        available = available_geometry.difference(park_geometry)
+    else:
+        available = available_geometry
 
     def generate_plots(width: float, length: float) -> list[tuple[Polygon, dict]]:
         if available.is_empty:
@@ -491,7 +522,15 @@ def subdivide_land_with_roads_and_setbacks(
 
     normal_plots = generate_plots(plot_width, plot_length)
     rotated_plots = generate_plots(plot_length, plot_width)
-    if len(rotated_plots) > len(normal_plots):
+    if preferred_orientation == "normal":
+        selected_plots = normal_plots
+        orientation = "normal"
+        selected_width, selected_length = plot_width, plot_length
+    elif preferred_orientation == "rotated":
+        selected_plots = rotated_plots
+        orientation = "rotated"
+        selected_width, selected_length = plot_length, plot_width
+    elif len(rotated_plots) > len(normal_plots):
         selected_plots = rotated_plots
         orientation = "rotated"
         selected_width, selected_length = plot_length, plot_width
@@ -519,6 +558,9 @@ def subdivide_land_with_roads_and_setbacks(
         "road_area": layout["road_area"],
         "setback_distance": float(setback_distance),
         "setback_only_area": float(setback_only.area),
+        "open_space_percentage": float(open_space_percentage),
+        "park_area": park_area,
+        "park_geometry": park_geometry,
         "setback_buildable_area": layout["buildable_area"],
         "buildable_area": float(available.area),
         "available_plot_area": float(available.area),
@@ -610,9 +652,19 @@ def regenerate_land_layout(
     road_width: float,
     setback_distance: float,
     land_id: str | None = None,
+    open_space_percentage: float = 0.0,
+    preferred_orientation: str = "auto",
+    extrusion_height: float = 0.5,
+    building_height: float | None = None,
 ) -> dict:
     """Regenerate and validate a complete layout from the original boundary."""
     plot_width, plot_length = _validated_dimensions(plot_width, plot_length)
+    if not isfinite(extrusion_height) or extrusion_height <= 0:
+        raise ValueError("Extrusion height must be a positive finite number.")
+    if building_height is not None and (
+        not isfinite(building_height) or building_height <= 0
+    ):
+        raise ValueError("Building height must be a positive finite number.")
     land = _validated_land(boundary)
     layout = subdivide_land_with_roads_and_setbacks(
         boundary,
@@ -620,6 +672,8 @@ def regenerate_land_layout(
         plot_length,
         road_width,
         setback_distance,
+        open_space_percentage,
+        preferred_orientation,
     )
 
     validation_errors = []
@@ -664,6 +718,16 @@ def regenerate_land_layout(
         validation_errors.append("Reported land area does not match the boundary.")
 
     layout["land_id"] = land_id
+    layout["extrusion_height"] = float(extrusion_height)
+    layout["building_height"] = (
+        float(building_height) if building_height is not None else None
+    )
+    layout["recommendation"] = {
+        "method": "rule_based",
+        "orientation": layout["orientation"],
+        "score": float(layout["utilization_percentage"]),
+        "reason": "Selected the orientation with the higher plot count and valid geometry.",
+    }
     layout["validation"] = {
         "is_valid": not validation_errors,
         "total_plots_checked": len(polygons),
@@ -713,8 +777,19 @@ def export_land_layout_json(
             "geometry": _geometry_to_json(setback_only),
             "full_setback_zone_geometry": _geometry_to_json(setback_zone),
         },
+        "common_areas": [
+            {
+                "common_area_id": "PARK_001",
+                "type": "park",
+                "area": float(layout["park_area"]),
+                "geometry": _geometry_to_json(layout["park_geometry"]),
+            }
+        ] if layout["park_area"] > 0 else [],
+        "total_common_area": float(layout["park_area"]),
         "buildable_area": float(available.area),
         "buildable_geometry": _geometry_to_json(available),
+        "extrusion_height": float(layout["extrusion_height"]),
+        "building_height": layout["building_height"],
         "plots": [
             {
                 "plot_id": plot["plot_id"],
@@ -737,8 +812,10 @@ def export_land_layout_json(
         ),
         "selected_orientation": layout["orientation"],
         "optimization_metrics": layout["optimization_metrics"],
+        "recommendation": layout["recommendation"],
+        "validation": layout["validation"],
         "area_accounting": (
-            "land_area = road_area + setback_only_area + buildable_area; "
+            "land_area = road_area + setback_only_area + total_common_area + buildable_area; "
             "buildable_area = total_plot_area + unused_area"
         ),
     }

@@ -1,8 +1,10 @@
 # LANDGEN 3D Graphics Module
 
-The graphics module reads a validated local-metre boundary, extrudes it into a
-3D land parcel, and exports a GLB model. Backend integration and standalone
-usage both call the same generation function and CLI.
+The graphics module reads a validated local-metre boundary and optional layout
+data, creates separate land, plot, road, park, and setback surfaces, and exports
+a GLB model. Plot outlines are visual overlays and do not alter plot dimensions.
+Backend integration and standalone usage both call the same generation function
+and CLI.
 
 ## Input format
 
@@ -34,14 +36,14 @@ interpreter and explicit JSON/GLB paths. It writes the input JSON to
 `/api/v1/lands/{land_id}/model`; see [the backend README](../backend/README.md)
 for setup and endpoint details.
 
-The generated land uses the existing 0.5 metre extrusion thickness. No
-building generation or land subdivision is performed.
+The land base uses a 0.5 metre extrusion thickness. When a building height is
+provided, each plot is also extruded into a building mass. Subdivision remains
+the backend's responsibility; the graphics module renders the supplied layout.
 
 ## Tests
 
-From the repository root with the backend development environment active:
+From the repository root with the project's Python environment active:
 
 ```powershell
-Set-Location .\graphics-3d
-python -m pytest -q tests\test_main.py
+python -m pytest -q graphics-3d/tests
 ```
