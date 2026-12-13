@@ -7,6 +7,22 @@ import trimesh
 from shapely.geometry import Polygon, MultiPolygon
 from shapely.ops import unary_union
 
+SHARED_AREA_TYPES = {
+    "parks": ("PARK", [70, 165, 80, 255]),
+    "gardens": ("GARDEN", [120, 185, 75, 255]),
+    "common_areas": ("COMMON_AREA", [90, 150, 210, 255]),
+    "community_areas": ("COMMUNITY_AREA", [185, 115, 190, 255]),
+    "shared_areas": ("SHARED_AREA", [205, 155, 75, 255]),
+}
+
+BUILDING_COLORS = [
+    [180, 95, 70, 255],
+    [75, 115, 185, 255],
+    [195, 155, 65, 255],
+    [145, 95, 165, 255],
+    [70, 150, 145, 255],
+]
+
 
 def load_layout_data(file_path):
     """Load and validate existing and backend-generated layout JSON."""
@@ -115,7 +131,328 @@ def load_layout_data(file_path):
             raise ValueError("Invalid land boundary")
         data["land_polygon"] = land_polygon
 
+    data["shared_areas"] = parse_shared_areas(data)
+    data["buildings"] = parse_buildings(data)
+    validate_shared_area_overlaps(data)
+
     return data
+
+
+def parse_shared_areas(data):
+    """Parse park, garden and shared-facility polygon records."""
+    records = []
+    counters = {}
+    type_aliases = {
+        "park": "parks",
+        "garden": "gardens",
+        "common": "common_areas",
+        "common_area": "common_areas",
+        "community": "community_areas",
+        "community_area": "community_areas",
+        "shared": "shared_areas",
+        "shared_area": "shared_areas",
+        "facility": "shared_areas",
+    }
+
+    for collection, (prefix, default_color) in SHARED_AREA_TYPES.items():
+        items = data.get(collection, [])
+        if not isinstance(items, list):
+            raise ValueError(f"{collection} must be provided as a list")
+        for item in items:
+            records.append((collection, prefix, default_color, item))
+
+    generic_areas = data.get("areas", [])
+    if not isinstance(generic_areas, list):
+        raise ValueError("areas must be provided as a list")
+    for item in generic_areas:
+        if not isinstance(item, dict):
+            raise ValueError("Each areas entry must be an object")
+        area_type = str(
+            item.get("area_type", item.get("type", item.get("category", "")))
+        ).strip().lower().replace(" ", "_")
+        collection = type_aliases.get(area_type)
+        if collection not in SHARED_AREA_TYPES:
+            raise ValueError(f"Unsupported shared area type: {area_type or 'missing'}")
+        prefix, default_color = SHARED_AREA_TYPES[collection]
+        records.append((collection, prefix, default_color, item))
+
+    parsed_areas = []
+    mesh_names = set()
+    for collection, prefix, default_color, item in records:
+        if not isinstance(item, dict):
+            raise ValueError(f"Each {collection} entry must be an object")
+
+        area_geometry = item.get("geometry")
+        try:
+            if area_geometry is not None:
+                if not isinstance(area_geometry, dict):
+                    raise ValueError
+                geometry_type = area_geometry.get("type")
+                coordinates = area_geometry.get("coordinates", [])
+                if geometry_type == "Polygon" and coordinates:
+                    polygon = Polygon(coordinates[0], coordinates[1:])
+                elif geometry_type == "MultiPolygon" and coordinates:
+                    polygon = MultiPolygon(
+                        [
+                            Polygon(component[0], component[1:])
+                            for component in coordinates
+                        ]
+                    )
+                else:
+                    raise ValueError
+            else:
+                boundary = item.get("boundary", item.get("coordinates"))
+                if boundary is None:
+                    raise ValueError
+                polygon = Polygon(boundary)
+        except (IndexError, TypeError, ValueError) as error:
+            raise ValueError(f"Invalid {collection} geometry") from error
+
+        if polygon.is_empty or not polygon.is_valid or polygon.area <= 0:
+            raise ValueError(f"Invalid {collection} geometry")
+
+        counters[prefix] = counters.get(prefix, 0) + 1
+        area_id = item.get("area_id", item.get("id"))
+        mesh_name = str(area_id) if area_id is not None else (
+            f"{prefix}_{counters[prefix]:03d}"
+        )
+        if not mesh_name or mesh_name in mesh_names:
+            raise ValueError(f"Shared area mesh names must be unique: {mesh_name}")
+        mesh_names.add(mesh_name)
+
+        color = item.get("color", default_color)
+        if (
+            not isinstance(color, (list, tuple))
+            or len(color) not in (3, 4)
+            or any(
+                not isinstance(channel, (int, float))
+                or isinstance(channel, bool)
+                or not 0 <= channel <= 255
+                for channel in color
+            )
+        ):
+            raise ValueError(f"Invalid color for {mesh_name}")
+        color = list(color) + ([255] if len(color) == 3 else [])
+
+        record = dict(item)
+        record.update(
+            {
+                "area_type": prefix,
+                "mesh_name": mesh_name,
+                "polygon": polygon,
+                "color": color,
+            }
+        )
+        parsed_areas.append(record)
+
+    return parsed_areas
+
+
+def validate_shared_area_overlaps(layout_data):
+    """Reject shared areas that overlap plots, roads, each other or land edges."""
+    areas = layout_data["shared_areas"]
+    land = layout_data.get("land_polygon")
+    occupied = [
+        (plot.get("plot_id", plot.get("id", "plot")), plot["polygon"])
+        for plot in layout_data["plots"]
+    ]
+    occupied.extend(
+        (road.get("road_id", road.get("id", "road")), road["polygon"])
+        for road in layout_data.get("roads", [])
+    )
+
+    for index, area in enumerate(areas):
+        name = area["mesh_name"]
+        polygon = area["polygon"]
+        if land is not None and not land.covers(polygon):
+            raise ValueError(f"Shared area {name} extends outside the land boundary")
+
+        for other_name, other_polygon in occupied:
+            if polygon.intersection(other_polygon).area > 1e-8:
+                raise ValueError(f"Shared area {name} overlaps {other_name}")
+        for previous in areas[:index]:
+            if polygon.intersection(previous["polygon"]).area > 1e-8:
+                raise ValueError(
+                    f"Shared area {name} overlaps {previous['mesh_name']}"
+                )
+
+
+def parse_buildings(data):
+    """Parse buildings and validate footprints against their site geometry."""
+    records = data.get("buildings", [])
+    if not isinstance(records, list):
+        raise ValueError("Buildings must be provided as a list")
+    if records and data.get("land_polygon") is None:
+        raise ValueError("A land boundary is required when buildings are provided")
+
+    plots_by_id = {}
+    for plot in data["plots"]:
+        plot_id = plot.get("plot_id", plot.get("id"))
+        if plot_id is not None:
+            plots_by_id.setdefault(str(plot_id), []).append(plot)
+
+    buildings = []
+    building_names = set()
+    for index, record in enumerate(records):
+        if not isinstance(record, dict):
+            raise ValueError("Each building entry must be an object")
+
+        building_id = record.get("building_id")
+        if not isinstance(building_id, str) or not building_id.strip():
+            raise ValueError("Each building must have a non-empty building_id")
+        if building_id in building_names:
+            raise ValueError(f"Building mesh names must be unique: {building_id}")
+        building_names.add(building_id)
+
+        plot_id = record.get("plot_id")
+        if plot_id is None:
+            raise ValueError(f"Building {building_id} must specify a plot_id")
+        matching_plots = plots_by_id.get(str(plot_id), [])
+        if len(matching_plots) != 1:
+            raise ValueError(
+                f"Building {building_id} must reference exactly one existing plot"
+            )
+        assigned_plot = matching_plots[0]
+
+        geometry = record.get("geometry")
+        if geometry is None:
+            geometry = record.get("polygon")
+
+        try:
+            if isinstance(geometry, dict):
+                geometry_type = geometry.get("type")
+                coordinates = geometry.get("coordinates", [])
+                if geometry_type == "Polygon" and coordinates:
+                    polygon = Polygon(coordinates[0], coordinates[1:])
+                elif geometry_type == "MultiPolygon" and coordinates:
+                    polygon = MultiPolygon(
+                        [
+                            Polygon(component[0], component[1:])
+                            for component in coordinates
+                        ]
+                    )
+                else:
+                    raise ValueError
+            else:
+                boundary = record.get("boundary", geometry)
+                if boundary is None:
+                    raise ValueError
+                polygon = Polygon(boundary)
+        except (IndexError, TypeError, ValueError) as error:
+            raise ValueError(f"Invalid building geometry: {building_id}") from error
+
+        if polygon.is_empty or not polygon.is_valid or polygon.area <= 0:
+            raise ValueError(f"Invalid building geometry: {building_id}")
+
+        height = record.get("height")
+        if (
+            not isinstance(height, (int, float))
+            or isinstance(height, bool)
+            or not math.isfinite(height)
+            or height <= 0
+        ):
+            raise ValueError(
+                f"Building {building_id} height must be positive and finite"
+            )
+
+        plot_height = assigned_plot.get("height", 0.5)
+        if (
+            not isinstance(plot_height, (int, float))
+            or isinstance(plot_height, bool)
+            or not math.isfinite(plot_height)
+            or plot_height <= 0
+        ):
+            raise ValueError(
+                f"Assigned plot {plot_id} height must be positive and finite"
+            )
+
+        base_elevation = record.get("base_elevation", plot_height)
+        if (
+            not isinstance(base_elevation, (int, float))
+            or isinstance(base_elevation, bool)
+            or not math.isfinite(base_elevation)
+        ):
+            raise ValueError(
+                f"Building {building_id} base_elevation must be finite"
+            )
+        if base_elevation < plot_height:
+            raise ValueError(
+                f"Building {building_id} base_elevation cannot be lower than "
+                f"assigned plot {plot_id} height ({plot_height})"
+            )
+
+        color = record.get("color", BUILDING_COLORS[index % len(BUILDING_COLORS)])
+        if (
+            not isinstance(color, (list, tuple))
+            or len(color) not in (3, 4)
+            or any(
+                not isinstance(channel, (int, float))
+                or isinstance(channel, bool)
+                or not math.isfinite(channel)
+                or not 0 <= channel <= 255
+                for channel in color
+            )
+        ):
+            raise ValueError(f"Invalid color for building {building_id}")
+        color = list(color) + ([255] if len(color) == 3 else [])
+
+        if not assigned_plot["polygon"].covers(polygon):
+            raise ValueError(
+                f"Building {building_id} extends outside assigned plot {plot_id}"
+            )
+        if not data["land_polygon"].covers(polygon):
+            raise ValueError(
+                f"Building {building_id} extends outside the land boundary"
+            )
+
+        building = dict(record)
+        building.update(
+            {
+                "building_id": building_id,
+                "plot_id": str(plot_id),
+                "polygon": polygon,
+                "height": height,
+                "base_elevation": base_elevation,
+                "color": color,
+            }
+        )
+        buildings.append(building)
+
+    validate_building_overlaps(data, buildings)
+    return buildings
+
+
+def validate_building_overlaps(layout_data, buildings):
+    """Reject buildings overlapping other plots, roads, shared areas or buildings."""
+    for index, building in enumerate(buildings):
+        name = building["building_id"]
+        polygon = building["polygon"]
+
+        for plot in layout_data["plots"]:
+            plot_id = str(plot.get("plot_id", plot.get("id", "")))
+            if plot_id != building["plot_id"] and polygon.intersection(
+                plot["polygon"]
+            ).area > 0:
+                raise ValueError(f"Building {name} overlaps plot {plot_id}")
+
+        for road in layout_data.get("roads", []):
+            road_id = road.get("road_id", road.get("id", "road"))
+            if polygon.intersection(road["polygon"]).area > 0:
+                raise ValueError(f"Building {name} overlaps road {road_id}")
+
+        for area in layout_data.get("shared_areas", []):
+            if polygon.intersection(area["polygon"]).area > 0:
+                raise ValueError(
+                    f"Building {name} overlaps shared area {area['mesh_name']}"
+                )
+
+        for previous in buildings[:index]:
+            if polygon.intersection(previous["polygon"]).area > 0:
+                raise ValueError(
+                    f"Building {name} overlaps building "
+                    f"{previous['building_id']}"
+                )
+
 
 def create_colored_mesh(polygon, height, color):
     """Create an extruded plot mesh with distinct top, bottom and side colors."""
@@ -138,10 +475,46 @@ def create_colored_mesh(polygon, height, color):
     return mesh
 
 
+def create_building_mesh(building):
+    """Extrude a building footprint and retain its per-building styling."""
+    polygon = building["polygon"]
+    components = (
+        [polygon] if isinstance(polygon, Polygon) else list(polygon.geoms)
+    )
+    meshes = []
+    color = building["color"]
+
+    for component in components:
+        mesh = trimesh.creation.extrude_polygon(component, building["height"])
+        mesh.apply_translation([0, 0, building["base_elevation"]])
+        face_colors = []
+        for normal in mesh.face_normals:
+            if normal[2] > 0.5:
+                face_colors.append(color)
+            elif normal[2] < -0.5:
+                face_colors.append([55, 55, 60, 255])
+            else:
+                face_colors.append(
+                    [int(channel * 0.75) for channel in color[:3]] + [color[3]]
+                )
+        mesh.visual.face_colors = face_colors
+        meshes.append(mesh)
+
+    result = trimesh.util.concatenate(meshes)
+    result.metadata["material_type"] = "building"
+    result.metadata["building_id"] = building["building_id"]
+    result.metadata["plot_id"] = building["plot_id"]
+    result.metadata["height"] = building["height"]
+    result.metadata["base_elevation"] = building["base_elevation"]
+    result.metadata["top_color"] = color
+    result.metadata["units"] = "meters"
+    return result
+
+
 def create_plot_boundary(polygon, height):
-    """Create a raised boundary around the exterior of a plot."""
-    boundary_width = 0.12
-    boundary_height = height + 0.08
+    """Create a thin outline on top of the plot surface."""
+    boundary_width = 0.04
+    boundary_height = 0.03
     boundary_parts = []
     coordinates = list(polygon.exterior.coords)
 
@@ -164,7 +537,7 @@ def create_plot_boundary(polygon, height):
             [
                 (x1 + x2) / 2,
                 (y1 + y2) / 2,
-                boundary_height / 2,
+                height + (boundary_height / 2),
             ]
         )
         segment.visual.face_colors = [45, 45, 45, 255]
@@ -250,11 +623,32 @@ def create_road_network(roads):
     return road_networks
 
 
+
 def generate_3d_layout(layout_data):
-    """Generate plots, roads, land base, setbacks and buildable areas."""
+    """Generate plots, roads, shared areas, land base and planning zones."""
     scene = trimesh.Scene()
 
+    optimization_fields = [
+        "requested_plot_width",
+        "requested_plot_length",
+        "selected_plot_width",
+        "selected_plot_length",
+        "selected_orientation",
+        "optimization_metrics",
+        "selection_scope",
+    ]
+
+    optimization_metadata = {
+        key: layout_data[key]
+        for key in optimization_fields
+        if key in layout_data
+    }
+
+    if optimization_metadata:
+        scene.metadata["optimization"] = optimization_metadata
+
     def create_region_mesh(geometry, height, color, z_offset):
+
         if isinstance(geometry, Polygon):
             components = [geometry]
         else:
@@ -304,6 +698,75 @@ def generate_3d_layout(layout_data):
         if mesh is not None:
             scene.add_geometry(mesh, geom_name="BUILDABLE_AREAS")
 
+    road_networks = create_road_network(layout_data.get("roads", []))
+    reserved_names = set(scene.geometry)
+    for plot in layout_data["plots"]:
+        plot_id = plot.get("plot_id", plot.get("id"))
+        if plot_id is not None:
+            reserved_names.add(str(plot_id))
+            reserved_names.add(f"{plot_id}_BOUNDARY")
+    reserved_names.update(road["name"] for road in road_networks)
+
+    # Parks, gardens and other shared facilities.
+    for area in layout_data.get("shared_areas", []):
+        components = (
+            [area["polygon"]]
+            if isinstance(area["polygon"], Polygon)
+            else list(area["polygon"].geoms)
+        )
+        meshes = []
+        ground_elevation = area.get("ground_elevation", 0.0)
+        height = area.get("height", 0.04)
+        if (
+            not isinstance(height, (int, float))
+            or isinstance(height, bool)
+            or not math.isfinite(height)
+            or height <= 0
+        ):
+            raise ValueError(f"Shared area {area['mesh_name']} height must be positive")
+        if (
+            not isinstance(ground_elevation, (int, float))
+            or not math.isfinite(ground_elevation)
+        ):
+            raise ValueError(
+                f"Shared area {area['mesh_name']} ground elevation must be finite"
+            )
+
+        for component in components:
+            mesh = trimesh.creation.extrude_polygon(component, height)
+            mesh.apply_translation([0, 0, ground_elevation])
+            face_colors = []
+            for normal in mesh.face_normals:
+                if normal[2] > 0.5:
+                    face_colors.append(area["color"])
+                elif normal[2] < -0.5:
+                    face_colors.append([65, 65, 65, 255])
+                else:
+                    face_colors.append(
+                        [int(channel * 0.75) for channel in area["color"][:3]]
+                        + [area["color"][3]]
+                    )
+            mesh.visual.face_colors = face_colors
+            meshes.append(mesh)
+
+        area_mesh = trimesh.util.concatenate(meshes)
+        area_mesh.metadata["material_type"] = area["area_type"].lower()
+        area_mesh.metadata["units"] = "meters"
+        area_mesh.metadata["area_id"] = area["mesh_name"]
+        if area["mesh_name"] in reserved_names:
+            raise ValueError(f"Duplicate scene geometry name: {area['mesh_name']}")
+        scene.add_geometry(area_mesh, geom_name=area["mesh_name"])
+        reserved_names.add(area["mesh_name"])
+
+    # Buildings remain individual meshes positioned in their plot footprints.
+    for building in layout_data.get("buildings", []):
+        building_id = building["building_id"]
+        if building_id in reserved_names:
+            raise ValueError(f"Duplicate scene geometry name: {building_id}")
+        mesh = create_building_mesh(building)
+        scene.add_geometry(mesh, geom_name=building_id)
+        reserved_names.add(building_id)
+
     # Individual plots and their boundaries.
     for plot in layout_data["plots"]:
         plot_id = plot.get("plot_id", plot.get("id"))
@@ -329,7 +792,6 @@ def generate_3d_layout(layout_data):
             scene.add_geometry(boundary, geom_name=f"{plot_id}_BOUNDARY")
 
     # Connected road networks.
-    road_networks = create_road_network(layout_data.get("roads", []))
     for road_network in road_networks:
         scene.add_geometry(
             road_network["mesh"],

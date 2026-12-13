@@ -1,3 +1,4 @@
+import math
 
 import trimesh
 from shapely.geometry import Polygon
@@ -19,13 +20,6 @@ def create_3d_land(polygon: Polygon, thickness=0.5):
         height=thickness
     )
 
-    # Center the model horizontally.
-    mesh.apply_translation([
-        -polygon.centroid.x,
-        -polygon.centroid.y,
-        0
-    ])
-
     # Give the top, bottom and sides distinct colours.
     colors = []
 
@@ -45,5 +39,10 @@ def create_3d_land(polygon: Polygon, thickness=0.5):
 
 
 def export_3d_land(mesh, output_path):
-    mesh.export(output_path)
+    export_mesh = mesh.copy()
+    rotation = trimesh.transformations.rotation_matrix(
+        math.radians(-90), [1, 0, 0]
+    )
+    export_mesh.apply_transform(rotation)
+    export_mesh.export(output_path)
     print(f"3D land model exported: {output_path}")

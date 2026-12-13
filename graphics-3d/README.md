@@ -17,6 +17,7 @@ The module supports standalone usage and backend integration.
 - Regular and irregular plot geometry support.
 - Plot boundary visualization.
 - Connected road network generation.
+- Separate park, garden, and common-area meshes.
 - Different plot and road surface colours.
 - GLB model export.
 - Mesh naming and coordinate preservation.
@@ -57,6 +58,16 @@ For multiple plot layouts, the input contains:
 - `units` set to `meters`
 - `plots` containing plot IDs, polygon boundaries, heights and colours.
 - `roads` containing road IDs, polygon boundaries, heights and colours.
+- Optional `parks`, `gardens`, `common_areas`, `community_areas`, or
+  `shared_areas` arrays. Each entry accepts a `boundary` coordinate ring or a
+  GeoJSON `Polygon`/`MultiPolygon` in `geometry`; `area_id` and `color` are
+  optional. Generic `areas` entries can use `area_type` values such as
+  `park`, `garden`, `common_area`, `community_area`, or `shared_area`.
+- Optional `buildings` array. Every entry requires `building_id`, `plot_id`,
+  `height`, and a polygon footprint provided as `boundary` or GeoJSON
+  `geometry`. `color` and `base_elevation` are optional; the base elevation
+  defaults to the assigned plot's height (the top surface). An explicit base
+  elevation below the assigned plot height is rejected.
 
 All coordinates use the local-metre coordinate system.
 
@@ -65,6 +76,8 @@ All coordinates use the local-metre coordinate system.
 - `samples/multi_plot_layout.json` – regular layout with four plots.
 - `samples/irregular_multi_plot_layout.json` – layout containing irregular plot geometry.
 - `samples/large_multi_plot_layout.json` – larger layout containing nine plots and four roads.
+- `samples/park_common_area_layout.json` – plots, a road, an irregular park and a common area.
+- `samples/building_layout.json` – two plots and buildings with different heights and footprint formats.
 
 ## 6. Single Land Generation
 
@@ -75,6 +88,12 @@ python .\src\main.py --input-json rectangular_land.json --output-glb .\output\re
 ```
 
 A relative input filename is resolved under `samples`. The output path is resolved from the current working directory.
+
+The rotated backend layout can be validated separately:
+
+```powershell
+python -c "from src.plot_generator import generate_layout; generate_layout('samples/backend_land.json', 'output/backend_rotated_boundary_fixed_validation.glb')"
+```
 
 ## 7. Multiple Plot Generation
 
@@ -98,7 +117,16 @@ python -c "from src.plot_generator import generate_layout; generate_layout('samp
 python -c "from src.plot_generator import generate_layout; generate_layout('samples/large_multi_plot_layout.json', 'output/large_multi_plot_layout.glb')"
 ```
 
-The workflow generates individual plot meshes, plot boundaries and connected road network meshes.
+The workflow generates individual plot meshes, plot boundaries, connected road
+network meshes, and distinct meshes for shared spaces. Shared areas must be
+valid polygons contained by the land boundary when supplied, and may not
+overlap plots, roads, or other shared areas.
+
+Each optional building is extruded as a separate mesh using its footprint and
+height. Its footprint must be inside the referenced plot and land boundary and
+must not overlap other plots, roads, shared areas, or other buildings. An
+intentional footprint overlap with its assigned plot is allowed. Building
+meshes use `building_id` as their scene name and are included in GLB exports.
 
 ## 8. 3D Visualization and Materials
 
@@ -149,9 +177,18 @@ The API exposes model downloads at:
 
 See the backend README (`../backend/README.md`) for setup and endpoint details.
 
-The existing single-land workflow uses a 0.5 metre extrusion thickness. Multiple plot layouts use the individual heights specified in their JSON input.
+The existing single-land workflow uses a 0.5 metre extrusion thickness.
+Multiple plot layouts use the individual heights specified in their JSON input.
 
-No building generation or land subdivision is performed.
+### Coordinate and boundary conventions
+
+- Source coordinates use the `local_meters` X/Y plane. Z is elevation in metres.
+- Plot meshes are extruded from Z=0 to the configured plot height.
+- Plot boundaries are thin 0.04 m wide and 0.03 m high outlines that begin at
+  the plot top surface (Z=plot height). They are not ground-to-height walls.
+- Land, plot, road, park, and building coordinates are preserved in the source
+  X/Y origin. The single-land workflow no longer translates the polygon centroid.
+- Layout export rotates the complete scene from Z-up to the GLB Y-up convention.
 
 ## 11. Automated Testing
 
@@ -161,7 +198,14 @@ Run the multi-plot test suite from the `graphics-3d` directory:
 python -m pytest tests/test_plot_generator.py -v
 ```
 
-The test suite currently contains 12 tests covering:
+Run the complete graphics suite:
+
+```powershell
+python -m pytest tests/ -v
+python -m compileall -q src tests
+```
+
+The test suite covers:
 
 1. Loading multiple plots and roads.
 2. Plot areas and extrusion heights.
@@ -175,6 +219,9 @@ The test suite currently contains 12 tests covering:
 10. Intersecting roads with different colours.
 11. Large layout generation.
 12. Large layout GLB export.
+13. Building footprints, heights, containment and overlap validation.
+14. Building names, coordinates, colors and GLB export/reload.
+15. Shared-area geometry parsing, export, MultiPolygon handling and overlap validation.
 
 ## 12. Output
 
