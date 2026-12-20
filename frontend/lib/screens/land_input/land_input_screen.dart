@@ -24,9 +24,13 @@ class _LandInputScreenState extends State<LandInputScreen> {
   final _coordinatesController = TextEditingController();
   final _setbackController = TextEditingController(text: '1');
   final _openSpaceController = TextEditingController(text: '10');
+  final _plotCountController = TextEditingController();
+  final _landTypeController = TextEditingController(text: 'residential');
   bool _isSubmitting = false;
   String? _error;
   String _orientation = 'auto';
+  String _ruleSet = 'structural';
+  String _planningArea = 'unknown';
 
   @override
   void dispose() {
@@ -40,6 +44,8 @@ class _LandInputScreenState extends State<LandInputScreen> {
     _coordinatesController.dispose();
     _setbackController.dispose();
     _openSpaceController.dispose();
+    _plotCountController.dispose();
+    _landTypeController.dispose();
 
     super.dispose();
   }
@@ -148,6 +154,17 @@ class _LandInputScreenState extends State<LandInputScreen> {
     if (!_formKey.currentState!.validate()) {
       return;
     }
+    final plotCountText = _plotCountController.text.trim();
+    final requestedPlotCount = plotCountText.isEmpty
+        ? null
+        : int.tryParse(plotCountText);
+    if (plotCountText.isNotEmpty &&
+        (requestedPlotCount == null || requestedPlotCount < 1)) {
+      setState(() {
+        _error = 'Requested plot count must be a positive whole number.';
+      });
+      return;
+    }
 
     final coordinates = <List<double>>[];
     final lines = _coordinatesController.text
@@ -199,6 +216,10 @@ class _LandInputScreenState extends State<LandInputScreen> {
       setbackDistance: double.parse(_setbackController.text.trim()),
       openSpacePercentage: double.parse(_openSpaceController.text.trim()),
       preferredOrientation: _orientation,
+      requestedPlotCount: requestedPlotCount,
+      landType: _landTypeController.text.trim(),
+      governmentRuleSet: _ruleSet,
+      planningArea: _planningArea,
     );
     setState(() {
       _isSubmitting = true;
@@ -489,6 +510,102 @@ class _LandInputScreenState extends State<LandInputScreen> {
                             setState(() => _orientation = value);
                           }
                         },
+                ),
+                const SizedBox(height: 18),
+                _buildInputField(
+                  label: 'Requested Plot Count',
+                  hint: 'Optional, e.g. 12',
+                  controller: _plotCountController,
+                  icon: Icons.grid_view,
+                  isRequired: false,
+                  keyboardType: TextInputType.number,
+                ),
+                const SizedBox(height: 18),
+                _buildInputField(
+                  label: 'Land Type',
+                  hint: 'e.g. residential',
+                  controller: _landTypeController,
+                  icon: Icons.home_work_outlined,
+                  isRequired: false,
+                ),
+                const SizedBox(height: 18),
+                DropdownButtonFormField<String>(
+                  value: _ruleSet,
+                  decoration: const InputDecoration(
+                    labelText: 'Government rule set',
+                    prefixIcon: Icon(Icons.gavel_outlined),
+                  ),
+                  items: const [
+                    DropdownMenuItem(
+                      value: 'structural',
+                      child: Text('Structural checks only'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'karnataka_2025_outside_lpa',
+                      child: Text('Karnataka outside declared LPA'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'bengaluru_bda_declared_lpa',
+                      child: Text('Bengaluru / BDA declared LPA'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'other_declared_lpa',
+                      child: Text('Other declared LPA'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'india_central',
+                      child: Text('India-wide central guidance'),
+                    ),
+                  ],
+                  onChanged: _isSubmitting
+                      ? null
+                      : (value) {
+                          if (value != null) {
+                            setState(() => _ruleSet = value);
+                          }
+                        },
+                ),
+                const SizedBox(height: 18),
+                DropdownButtonFormField<String>(
+                  value: _planningArea,
+                  decoration: const InputDecoration(
+                    labelText: 'Applicable planning area',
+                    prefixIcon: Icon(Icons.location_city_outlined),
+                  ),
+                  items: const [
+                    DropdownMenuItem(value: 'unknown', child: Text('Unknown')),
+                    DropdownMenuItem(
+                      value: 'karnataka_outside_lpa',
+                      child: Text('Karnataka outside declared LPA'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'bengaluru_bda_declared_lpa',
+                      child: Text('Bengaluru / BDA declared LPA'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'other_declared_lpa',
+                      child: Text('Other declared LPA'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'india_central',
+                      child: Text('India-wide central jurisdiction'),
+                    ),
+                  ],
+                  onChanged: _isSubmitting
+                      ? null
+                      : (value) {
+                          if (value != null) {
+                            setState(() => _planningArea = value);
+                          }
+                        },
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'Rule sets are not legally enforced unless their source and applicability are verified.',
+                  style: TextStyle(
+                    color: AppTheme.secondaryColor,
+                    fontSize: 12,
+                  ),
                 ),
 
                 const SizedBox(height: 32),

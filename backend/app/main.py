@@ -1,5 +1,6 @@
 import logging
 import json
+from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -7,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 
+from app import graphics_integration as graphics_integration_module
 from app.config import APP_TITLE, APP_VERSION, FRONTEND_ORIGINS, MAX_UPLOAD_SIZE_BYTES
 from app.graphics_integration import (
     GraphicsGenerationError,
@@ -25,6 +27,7 @@ from app.schemas import (
 )
 from app.survey_files import parse_survey_csv
 from app.subdivision import regenerate_land_layout, export_land_layout_json
+from app.planning_rules import available_rule_sets, load_rule_set
 
 
 logger = logging.getLogger(__name__)
@@ -111,6 +114,10 @@ def _generate_land_response(
                 preferred_orientation=request.preferred_orientation,
                 extrusion_height=request.extrusion_height,
                 building_height=request.building_height,
+                requested_plot_count=request.requested_plot_count,
+                land_type=request.land_type,
+                government_rule_set=request.government_rule_set,
+                planning_area=request.planning_area,
             )
             layout_export = json.loads(
                 export_land_layout_json(
@@ -128,7 +135,7 @@ def _generate_land_response(
     try:
         resolved_land_id = generate_land_artifacts(
             validation.model_dump(),
-            request.land_id,
+            resolved_generation_id,
             request.name,
             layout_payload,
             request.extrusion_height,
@@ -191,6 +198,16 @@ async def create_land_from_upload(
     preferred_orientation: Literal["auto", "normal", "rotated"] = Form(default="auto"),
     extrusion_height: float = Form(default=0.5),
     building_height: float | None = Form(default=None),
+    requested_plot_count: int | None = Form(default=None, ge=1),
+    land_type: str | None = Form(default=None),
+    government_rule_set: str | None = Form(default=None),
+    planning_area: Literal[
+        "karnataka_outside_lpa",
+        "bengaluru_bda_declared_lpa",
+        "other_declared_lpa",
+        "india_central",
+        "unknown",
+    ] = Form(default="unknown"),
 ) -> LandGenerationResult:
     coordinates = await _read_survey_coordinates(file)
     validation = _validate_coordinates(coordinates)
@@ -209,9 +226,66 @@ async def create_land_from_upload(
             preferred_orientation=preferred_orientation,
             extrusion_height=extrusion_height,
             building_height=building_height,
+            requested_plot_count=requested_plot_count,
+            land_type=land_type,
+            government_rule_set=government_rule_set,
+            planning_area=planning_area,
         ),
         http_request,
     )
+
+
+@app.get("/api/v1/planning/rule-sets")
+def planning_rule_sets() -> dict[str, list[str]]:
+    return {"rule_sets": available_rule_sets()}
+
+
+@app.get("/api/v1/planning/rule-sets/{rule_set}")
+def planning_rule_set(rule_set: str) -> dict:
+    try:
+        return load_rule_set(rule_set)
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+
+
+@app.get("/api/v1/lands")
+def list_lands() -> dict[str, list[dict]]:
+    lands = []
+    samples_dir = graphics_integration_module.SAMPLES_DIR
+    if samples_dir.is_dir():
+        for json_path in sorted(samples_dir.glob("*.json")):
+            try:
+                document = json.loads(json_path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                continue
+            land_id = document.get("land_id")
+            if not isinstance(land_id, str):
+                continue
+            lands.append({
+                "land_id": land_id,
+                "name": document.get("name", "Land Parcel"),
+                "land_area": document.get("land_area"),
+                "total_plots": document.get("total_plots"),
+                "model_download_url": f"/api/v1/lands/{land_id}/model",
+                "layout_available": "plots" in document,
+            })
+    return {"lands": lands}
+
+
+@app.get("/api/v1/lands/{land_id}")
+def get_land_layout(land_id: str) -> dict:
+    try:
+        normalized_id = normalize_land_id(land_id)
+    except InvalidLandIdError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    json_path = graphics_integration_module.SAMPLES_DIR / f"{normalized_id}.json"
+    if not json_path.is_file():
+        raise HTTPException(status_code=404, detail="Land layout not found.")
+    try:
+        document = json.loads(json_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as error:
+        raise HTTPException(status_code=500, detail="Unable to read land layout.") from error
+    return document
 
 
 @app.get(

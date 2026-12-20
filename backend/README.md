@@ -12,6 +12,7 @@ Set-Location .\backend
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
+python -m pip install -e ..\ml
 ```
 
 If PowerShell blocks activation, run
@@ -32,7 +33,68 @@ python -m uvicorn app.main:app --reload
 Interactive API documentation is available at
 <http://127.0.0.1:8000/docs>.
 
+## Flutter API connection
+
+The Flutter client reads `LAND_API_BASE_URL` as a compile-time value. Its
+default is `http://localhost:8000` for web/desktop and
+`http://10.0.2.2:8000` for the Android emulator. For local Flutter web
+development, use the backend's default CORS origin and a fixed web port:
+
+Terminal 1 (backend):
+
+```sh
+cd backend
+FRONTEND_ORIGINS=http://localhost:5173 python -m uvicorn app.main:app --reload
+```
+
+Terminal 2 (Flutter web):
+
+```sh
+cd frontend
+flutter run -d chrome --web-port 5173 \
+  --dart-define=LAND_API_BASE_URL=http://localhost:8000
+```
+
+For deployment or a physical device, set `LAND_API_BASE_URL` to a URL reachable
+from that client and configure the backend's comma-separated
+`FRONTEND_ORIGINS` to the exact browser origin(s). Use HTTPS for deployed
+clients. Generation, regeneration, and GLB download requests use these API
+responses; request failures are displayed rather than replaced with sample
+results.
+
 ## Workflow and coordinate conventions
+
+### Layout recommendation and planning rules
+
+The backend compares normal and 90-degree-rotated layouts with a transparent
+multi-objective utility ranker. It considers plot utilization, road-area
+efficiency, requested open-space fit, requested plot-count achievement, plot
+dimension suitability, boundary fit, and layout compactness. This is a
+deterministic heuristic, not a trained ML model. Supervised training is
+withheld because the available synthetic labels reproduce the legacy
+plot-count rule instead of representing reviewed layout preferences.
+
+Each candidate is independently checked by the backend geometry validator and
+the planning-rule validator before it can be ranked. The ranker cannot override
+invalid geometry or verified, applicable mandatory rules. Run the synthetic
+comparison and training-readiness report from the repository root:
+
+```powershell
+python ml/evaluation/evaluate_model.py
+python ml/training/train_layout_model.py
+```
+
+The synthetic comparison is not evidence of real-world preference quality or
+government compliance. The legacy NumPy model and synthetic dataset are
+retained for comparison but are not used in recommendations.
+
+The built-in `structural` rule set contains no jurisdiction-specific legal
+values. The backend registry separates Karnataka outside declared LPAs,
+Bengaluru/BDA declared LPAs, other declared LPAs, and India-wide central
+references. All remain unverified until official, authority-reviewed rule data
+is supplied. The provided technical PDF is retained as a reference document,
+not as an official-source override. Unverified rules are not treated as
+mandatory.
 
 Input coordinates are `[longitude, latitude]` pairs in EPSG:4326. The backend
 validates the polygon, converts it using a local Azimuthal Equidistant

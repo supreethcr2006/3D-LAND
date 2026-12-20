@@ -53,13 +53,6 @@ def create_3d_land(polygon: Polygon, thickness=0.5):
         polygon,
         height=thickness
     )
-
-    # Center the model horizontally.
-    mesh.apply_translation([
-        -polygon.centroid.x,
-        -polygon.centroid.y,
-        0
-    ])
     return _set_pbr_material(mesh, LAND_COLOR, "Land")
 
 

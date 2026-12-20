@@ -88,6 +88,10 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
       setbackDistance: values[3]!,
       openSpacePercentage: values[4]!,
       preferredOrientation: _orientation,
+      requestedPlotCount: _requirements.requestedPlotCount,
+      landType: _requirements.landType,
+      governmentRuleSet: _requirements.governmentRuleSet,
+      planningArea: _requirements.planningArea,
     );
     setState(() {
       _isRegenerating = true;
@@ -117,6 +121,9 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final recommendation = _result.layout?['ml_recommendation'];
+    final ruleValidation = _result.layout?['government_rule_validation'];
+    final layoutWarnings = _result.layout?['warnings'];
     return Scaffold(
       appBar: AppBar(title: Text(_result.name)),
       body: SafeArea(
@@ -152,6 +159,32 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
             ),
             _measurementCard('Generated plots', '${_result.totalPlots}'),
             _measurementCard('Land ID', _result.landId),
+            if (_result.layout?['requested_plot_count'] != null)
+              _measurementCard(
+                'Requested plot count',
+                '${_result.layout!['requested_plot_count']}',
+              ),
+            if (_result.layout?['land_type'] != null)
+              _measurementCard(
+                'Land type',
+                '${_result.layout!['land_type']}',
+              ),
+            if (_result.layout?['government_rule_set'] != null)
+              _measurementCard(
+                'Government rule set',
+                '${_result.layout!['government_rule_set']}',
+              ),
+            if (recommendation is Map)
+              _recommendationCard(
+                Map<String, dynamic>.from(recommendation),
+              ),
+            if (ruleValidation is Map)
+              _governmentRuleCard(
+                Map<String, dynamic>.from(ruleValidation),
+              ),
+            if (layoutWarnings is List &&
+                layoutWarnings.whereType<String>().isNotEmpty)
+              _warningsCard(layoutWarnings.whereType<String>().toList()),
             const SizedBox(height: 20),
             _sectionTitle('Regenerate layout'),
             const SizedBox(height: 6),
@@ -348,6 +381,151 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
             Text('Area: ${_formatNumber(component['area'])} m²'),
             Text(
               'Local coordinates (m): ${_formatGeometry(component['geometry'])}',
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _recommendationCard(Map<String, dynamic> recommendation) {
+    final candidates = recommendation['candidate_scores'];
+    final candidateRows = <Widget>[];
+    if (candidates is Map) {
+      for (final entry in candidates.entries) {
+        final candidate = entry.value;
+        if (candidate is! Map) continue;
+        final features = candidate['features'];
+        candidateRows.add(
+          ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: Text('${entry.key} candidate'),
+            subtitle: features is Map
+                ? Text(
+                    features.entries
+                        .map(
+                          (feature) =>
+                              '${feature.key.toString().replaceAll('_', ' ')}: '
+                              '${_formatNumber(feature.value)}',
+                        )
+                        .join(' · '),
+                  )
+                : null,
+            trailing: Text(_formatNumber(candidate['score'])),
+          ),
+        );
+      }
+    }
+
+    return Card(
+      color: AppTheme.surfaceColor,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Layout recommendation',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Selected: ${recommendation['predicted_orientation'] ?? 'Unavailable'}'
+              ' · utility ${_formatNumber(recommendation['selected_score'])}',
+            ),
+            Text(
+              'Legacy baseline: ${recommendation['baseline_orientation'] ?? 'Unavailable'}'
+              ' · utility ${_formatNumber(recommendation['baseline_score'])}',
+            ),
+            if (recommendation['fallback_reason'] is String)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  recommendation['fallback_reason'] as String,
+                  style: const TextStyle(
+                    color: AppTheme.secondaryColor,
+                    fontSize: 12,
+                  ),
+                ),
+              ),
+            if (candidateRows.isNotEmpty) ...[
+              const Divider(),
+              ...candidateRows,
+            ],
+            const Text(
+              'Utility ranking is a transparent heuristic, not a trained model or approval.',
+              style: TextStyle(color: AppTheme.secondaryColor, fontSize: 11),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _governmentRuleCard(Map<String, dynamic> validation) {
+    final warnings = validation['warnings'];
+    return Card(
+      color: AppTheme.surfaceColor,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Planning-rule validation',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Compliance status: ${validation['compliance_status'] ?? 'unknown'}',
+            ),
+            Text(
+              'Mandatory rules applied: ${validation['mandatory_rules_applied'] == true ? 'yes' : 'no'}',
+            ),
+            if (warnings is List)
+              ...warnings.whereType<String>().map(
+                (warning) => Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    warning,
+                    style: const TextStyle(
+                      color: AppTheme.secondaryColor,
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _warningsCard(List<String> warnings) {
+    return Card(
+      color: AppTheme.errorColor.withValues(alpha: 0.1),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Layout warnings',
+              style: TextStyle(
+                color: AppTheme.errorColor,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 6),
+            ...warnings.map(
+              (warning) => Padding(
+                padding: const EdgeInsets.only(top: 3),
+                child: Text(
+                  warning,
+                  style: const TextStyle(color: AppTheme.errorColor),
+                ),
+              ),
             ),
           ],
         ),

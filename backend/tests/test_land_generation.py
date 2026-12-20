@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 import pytest
 import trimesh
 from fastapi.testclient import TestClient
+from shapely.geometry import Polygon, shape
 
 from app import graphics_integration
 from app.main import app
@@ -74,6 +75,105 @@ def assert_generated_model(response, artifact_directories):
     assert download.status_code == 200
     assert download.headers["content-type"] == "model/gltf-binary"
     assert download.content.startswith(b"glTF")
+    return result
+
+
+def assert_generated_layout_matches_glb(response, artifact_directories):
+    assert response.status_code == 200
+    result = response.json()
+    layout = result["layout"]
+    samples_dir, output_dir = artifact_directories
+    source_path = samples_dir / f"{result['land_id']}.json"
+    model_path = output_dir / f"{result['land_id']}_model.glb"
+    source = json.loads(source_path.read_text(encoding="utf-8"))
+    scene = trimesh.load(model_path, force="scene")
+
+    land = Polygon(result["local_coordinates"])
+    land_mesh = scene.geometry["LAND"]
+    assert source["coordinate_system"] == "local_meters"
+    assert source["units"] == "meters"
+    assert source["boundary"] == result["local_coordinates"]
+    assert source["plots"] == layout["plots"]
+    assert land_mesh.bounds[0, :2].tolist() == pytest.approx(
+        [land.bounds[0], land.bounds[1]]
+    )
+    assert land_mesh.bounds[1, :2].tolist() == pytest.approx(
+        [land.bounds[2], land.bounds[3]]
+    )
+    assert land_mesh.bounds[:, 2].tolist() == pytest.approx(
+        [0, layout["extrusion_height"]]
+    )
+
+    plot_geometries = []
+    for plot in layout["plots"]:
+        polygon = Polygon(plot["boundary"])
+        mesh = scene.geometry[plot["plot_id"]]
+        assert land.covers(polygon)
+        assert mesh.area == pytest.approx(polygon.area)
+        assert (polygon.bounds[2] - polygon.bounds[0]) == pytest.approx(
+            plot["width"]
+        )
+        assert (polygon.bounds[3] - polygon.bounds[1]) == pytest.approx(
+            plot["length"]
+        )
+        assert mesh.bounds[0, :2].tolist() == pytest.approx(
+            [polygon.bounds[0], polygon.bounds[1]]
+        )
+        assert mesh.bounds[1, :2].tolist() == pytest.approx(
+            [polygon.bounds[2], polygon.bounds[3]]
+        )
+        plot_geometries.append(polygon)
+
+    road = shape(layout["road"]["geometry"])
+    setbacks = shape(layout["setbacks"]["geometry"])
+    common_areas = [
+        shape(common_area["geometry"]) for common_area in layout["common_areas"]
+    ]
+    land_tolerance = land.buffer(1e-7)
+    assert land_tolerance.covers(road)
+    assert land_tolerance.covers(setbacks)
+    assert all(land_tolerance.covers(common_area) for common_area in common_areas)
+    for first_index, first in enumerate(plot_geometries):
+        assert first.intersection(road).area == pytest.approx(0, abs=1e-8)
+        assert first.intersection(setbacks).area == pytest.approx(0, abs=1e-8)
+        for common_area in common_areas:
+            assert first.intersection(common_area).area == pytest.approx(0, abs=1e-8)
+        for second in plot_geometries[first_index + 1 :]:
+            assert first.intersection(second).area == pytest.approx(0, abs=1e-8)
+
+    road_names = [
+        name
+        for name in scene.geometry
+        if name == "ROAD_001" or name.startswith("ROAD_001_")
+    ]
+    assert road_names
+    road_meshes = [scene.geometry[name] for name in road_names]
+    road_bounds = [
+        min(mesh.bounds[0, axis] for mesh in road_meshes) for axis in (0, 1)
+    ] + [
+        max(mesh.bounds[1, axis] for mesh in road_meshes) for axis in (0, 1)
+    ]
+    assert road_bounds == pytest.approx(list(road.bounds), abs=1e-5)
+
+    common_names = [
+        name
+        for name in scene.geometry
+        if name == "PARK_001" or name.startswith("PARK_001_")
+    ]
+    if common_areas:
+        assert common_names
+    assert any(
+        name == "SETBACK" or name.startswith("SETBACK_")
+        for name in scene.geometry
+    )
+    for name in ("LAND", *road_names, *common_names):
+        assert scene.geometry[name].visual.material.name
+
+    downloaded_model = client.get(
+        urlsplit(result["model_download_url"]).path
+    )
+    assert downloaded_model.status_code == 200
+    assert downloaded_model.content.startswith(b"glTF")
     return result
 
 
@@ -203,7 +303,133 @@ def test_layout_generation_returns_plots_road_setbacks_and_glb(
     land_data = json.loads(
         (samples_dir / "layout-lot.json").read_text(encoding="utf-8")
     )
-    assert land_data["layout"] if "layout" in land_data else land_data["plots"]
+    assert land_data["boundary"] == result["local_coordinates"]
+    assert land_data["road"]["width"] == result["layout"]["road"]["width"]
+    assert land_data["setbacks"]["distance"] == result["layout"]["setbacks"]["distance"]
+    assert land_data["common_areas"] == result["layout"]["common_areas"]
+    assert land_data["plots"] == result["layout"]["plots"]
+    assert land_data["validation"]["is_valid"] is True
+
     model_path = output_dir / "layout-lot_model.glb"
     assert model_path.is_file()
     assert model_path.stat().st_size > 0
+    scene = trimesh.load(model_path, force="scene")
+    component_names = set(scene.geometry)
+    assert {"LAND", "ROAD_001"} <= component_names
+    assert any(name.startswith("PARK_001") for name in component_names)
+    assert any(name.startswith("SETBACK") for name in component_names)
+    assert {
+        plot["plot_id"] for plot in result["layout"]["plots"]
+    } <= component_names
+
+
+@pytest.mark.parametrize(
+    ("coordinates", "land_id"),
+    [
+        (
+            [
+                [0.0, 0.0],
+                [0.00054, 0.0],
+                [0.00054, 0.00036],
+                [0.0, 0.00036],
+                [0.0, 0.0],
+            ],
+            "regular-e2e",
+        ),
+        (
+            [
+                [0.0, 0.0],
+                [0.00054, 0.0],
+                [0.00054, 0.00030],
+                [0.00034, 0.00040],
+                [0.0, 0.00036],
+                [0.0, 0.0],
+            ],
+            "irregular-e2e",
+        ),
+    ],
+)
+def test_generated_regular_and_irregular_layouts_reach_glb_without_geometry_loss(
+    artifact_directories,
+    coordinates,
+    land_id,
+):
+    response = client.post(
+        "/api/v1/lands",
+        json={
+            "coordinates": coordinates,
+            "land_id": land_id,
+            "plot_width": 4,
+            "plot_length": 6,
+            "road_width": 4,
+            "setback_distance": 1,
+            "open_space_percentage": 15,
+            "requested_plot_count": 3,
+            "land_type": "residential",
+            "government_rule_set": "structural",
+            "planning_area": "unknown",
+            "building_height": 2,
+        },
+    )
+
+    result = assert_generated_layout_matches_glb(response, artifact_directories)
+    assert result["layout"]["total_plots"] <= 3
+    assert result["layout"]["road"]["width"] == 4
+    assert result["layout"]["setbacks"]["distance"] == 1
+    assert result["layout"]["common_areas"]
+    assert result["layout"]["building_height"] == 2
+
+
+def test_regenerated_layout_repeats_backend_and_glb_pipeline(artifact_directories):
+    boundary = [
+        [0.0, 0.0],
+        [0.00054, 0.0],
+        [0.00054, 0.00036],
+        [0.0, 0.00036],
+        [0.0, 0.0],
+    ]
+    initial = client.post(
+        "/api/v1/lands",
+        json={
+            "coordinates": boundary,
+            "land_id": "regeneration-initial",
+            "plot_width": 5,
+            "plot_length": 7,
+            "road_width": 4,
+            "setback_distance": 1,
+            "open_space_percentage": 10,
+            "requested_plot_count": 4,
+        },
+    )
+    initial_result = assert_generated_layout_matches_glb(
+        initial, artifact_directories
+    )
+    regenerated = client.post(
+        "/api/v1/lands",
+        json={
+            "coordinates": boundary,
+            "land_id": "regeneration-updated",
+            "plot_width": 6,
+            "plot_length": 8,
+            "road_width": 5,
+            "setback_distance": 2,
+            "open_space_percentage": 20,
+            "requested_plot_count": 2,
+            "preferred_orientation": "rotated",
+        },
+    )
+    regenerated_result = assert_generated_layout_matches_glb(
+        regenerated, artifact_directories
+    )
+
+    assert initial_result["land_id"] == "regeneration-initial"
+    assert regenerated_result["land_id"] == "regeneration-updated"
+    assert regenerated_result["layout"]["selected_orientation"] == "rotated"
+    assert all(
+        (plot["width"], plot["length"]) == (8, 6)
+        for plot in regenerated_result["layout"]["plots"]
+    )
+    assert regenerated_result["layout"]["road"]["width"] == 5
+    assert regenerated_result["layout"]["setbacks"]["distance"] == 2
+    assert regenerated_result["layout"]["requested_open_space_percentage"] == 20
+    assert regenerated_result["layout"]["total_plots"] <= 2

@@ -25,7 +25,9 @@ python .\src\main.py --input-json rectangular_land.json --output-glb .\output\re
 A relative input filename is resolved under `samples`; the output path is
 resolved from the current working directory. With no arguments, the CLI
 continues to process the existing `backend_land.json` sample and writes the
-model to `output`.
+model to `output`. Generated meshes retain the input local-metre coordinate
+origin so the frontend camera, selection highlights, boundary, and layout
+surfaces share the same coordinates.
 
 ## Backend integration
 
