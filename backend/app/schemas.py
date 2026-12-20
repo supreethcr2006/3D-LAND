@@ -89,6 +89,34 @@ class LandGenerationRequest(BoundaryRequest):
     )
     plot_width: float | None = Field(default=None, gt=0, description="Requested plot width in metres.")
     plot_length: float | None = Field(default=None, gt=0, description="Requested plot length in metres.")
+    requested_plot_count: int | None = Field(
+        default=None,
+        ge=1,
+        description="Optional requested maximum number of plots to generate.",
+    )
+    land_type: str | None = Field(
+        default=None,
+        max_length=100,
+        description="Optional land-use category such as residential.",
+    )
+    government_rule_set: str | None = Field(
+        default=None,
+        max_length=100,
+        description="Optional configurable planning-rule set identifier.",
+    )
+    planning_area: Literal[
+        "karnataka_outside_lpa",
+        "bengaluru_bda_declared_lpa",
+        "other_declared_lpa",
+        "india_central",
+        "unknown",
+    ] = Field(
+        default="unknown",
+        description=(
+            "Declared applicability area. Unknown does not apply "
+            "jurisdiction-specific rules."
+        ),
+    )
     min_plot_area: float | None = Field(default=None, ge=0, description="Minimum acceptable plot area.")
     max_plot_area: float | None = Field(default=None, ge=0, description="Maximum acceptable plot area.")
     road_width: float = Field(default=4.0, gt=0, description="Internal road width in metres.")

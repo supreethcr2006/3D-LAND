@@ -24,6 +24,10 @@ class LandPlanningRequirements {
     this.preferredOrientation = 'auto',
     this.extrusionHeight = 0.5,
     this.buildingHeight,
+    this.requestedPlotCount,
+    this.landType,
+    this.governmentRuleSet,
+    this.planningArea = 'unknown',
   });
 
   final double plotWidth;
@@ -34,6 +38,10 @@ class LandPlanningRequirements {
   final String preferredOrientation;
   final double extrusionHeight;
   final double? buildingHeight;
+  final int? requestedPlotCount;
+  final String? landType;
+  final String? governmentRuleSet;
+  final String planningArea;
 
   Map<String, Object> toJson() => {
     'plot_width': plotWidth,
@@ -43,7 +51,13 @@ class LandPlanningRequirements {
     'open_space_percentage': openSpacePercentage,
     'preferred_orientation': preferredOrientation,
     'extrusion_height': extrusionHeight,
+    'planning_area': planningArea,
     if (buildingHeight != null) 'building_height': buildingHeight!,
+    if (requestedPlotCount != null) 'requested_plot_count': requestedPlotCount!,
+    if (landType != null && landType!.trim().isNotEmpty)
+      'land_type': landType!,
+    if (governmentRuleSet != null && governmentRuleSet!.trim().isNotEmpty)
+      'government_rule_set': governmentRuleSet!,
   };
 }
 

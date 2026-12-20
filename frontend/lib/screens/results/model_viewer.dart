@@ -95,8 +95,8 @@ class _LandModelViewerState extends State<LandModelViewer> {
       camera.lookAt(three.Vector3(centerX, centerY, 0));
 
       final scene = three.Scene();
-      scene.add(three.AmbientLight(0xffffff, 1.8));
-      final keyLight = three.DirectionalLight(0xffffff, 1.4);
+      scene.add(three.AmbientLight(0xffffff, 0.7));
+      final keyLight = three.DirectionalLight(0xffffff, 0.9);
       keyLight.position.setValues(
         centerX + distance,
         centerY - distance,
@@ -111,6 +111,8 @@ class _LandModelViewerState extends State<LandModelViewer> {
       _updatePlotHighlight();
       _controls = three.OrbitControls(camera, _threeJs.globalKey)
         ..target.setValues(centerX, centerY, 0)
+        ..minDistance = modelSize * 1.2
+        ..maxDistance = modelSize * 12
         ..enableDamping = true
         ..enablePan = true
         ..enableRotate = true

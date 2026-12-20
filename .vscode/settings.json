@@ -1,3 +1,7 @@
 {
+<<<<<<< HEAD
     "cmake.sourceDirectory": "C:/Users/rothi/3D-LAND/frontend/linux"
+=======
+    "cmake.sourceDirectory": "/workspaces/3D-LAND/frontend/linux"
+>>>>>>> d39b46243c04761ff595617d7abe9018fd1792b8
 }

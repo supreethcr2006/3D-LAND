@@ -1,0 +1,183 @@
+"""Transparent, validation-gated ranking for generated layout candidates."""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+
+FEATURE_WEIGHTS = {
+    "plot_utilization": 0.20,
+    "road_area_efficiency": 0.10,
+    "open_space_fit": 0.10,
+    "requested_plot_count_achievement": 0.15,
+    "plot_dimension_suitability": 0.15,
+    "boundary_fit": 0.15,
+    "layout_compactness": 0.15,
+}
+
+
+def _number(candidate: dict[str, Any], key: str, *, minimum: float = 0.0) -> float:
+    value = candidate.get(key)
+    if (
+        not isinstance(value, (int, float))
+        or isinstance(value, bool)
+        or not math.isfinite(float(value))
+        or value < minimum
+    ):
+        raise ValueError(f"Candidate field '{key}' must be a finite number >= {minimum}.")
+    return float(value)
+
+
+def _bounded_score(value: float) -> float:
+    return max(0.0, min(1.0, value))
+
+
+def extract_candidate_features(candidate: dict[str, Any]) -> dict[str, float]:
+    """Derive comparable preference scores from one backend-validated candidate."""
+    if candidate.get("is_valid") is not True:
+        raise ValueError("Only independently validated candidates can be scored.")
+
+    land_area = _number(candidate, "land_area")
+    available_area = _number(candidate, "available_area")
+    road_area = _number(candidate, "road_area")
+    plot_area = _number(candidate, "total_plot_area")
+    plot_count = _number(candidate, "total_plots")
+    actual_width = _number(candidate, "plot_width", minimum=1e-12)
+    actual_length = _number(candidate, "plot_length", minimum=1e-12)
+    requested_width = _number(candidate, "requested_plot_width", minimum=1e-12)
+    requested_length = _number(candidate, "requested_plot_length", minimum=1e-12)
+    requested_open_space = _number(candidate, "requested_open_space_percentage")
+    achieved_open_space = _number(candidate, "achieved_open_space_percentage")
+    boundary_fit = _number(candidate, "boundary_fit")
+    layout_compactness = _number(candidate, "layout_compactness")
+
+    if land_area <= 0:
+        raise ValueError("Candidate land area must be greater than zero.")
+    if requested_open_space > 100 or achieved_open_space > 100:
+        raise ValueError("Open-space percentages must not exceed 100.")
+    if boundary_fit > 1 + 1e-9 or layout_compactness > 1 + 1e-9:
+        raise ValueError("Boundary-fit and compactness scores must be between 0 and 1.")
+    if plot_count != int(plot_count):
+        raise ValueError("Candidate total_plots must be an integer.")
+
+    requested_count = candidate.get("requested_plot_count")
+    if requested_count is None:
+        count_score = 1.0
+    else:
+        if (
+            not isinstance(requested_count, int)
+            or isinstance(requested_count, bool)
+            or requested_count < 1
+        ):
+            raise ValueError("Candidate requested_plot_count must be a positive integer.")
+        count_score = _bounded_score(plot_count / requested_count)
+
+    actual_dimensions = sorted((actual_width, actual_length))
+    requested_dimensions = sorted((requested_width, requested_length))
+    dimension_error = sum(
+        abs(math.log(actual / requested))
+        for actual, requested in zip(actual_dimensions, requested_dimensions)
+    )
+    open_space_error = abs(achieved_open_space - requested_open_space) / 100.0
+    plot_and_road_area = plot_area + road_area
+
+    return {
+        "plot_utilization": (
+            _bounded_score(plot_area / available_area)
+            if available_area > 0
+            else 0.0
+        ),
+        "road_area_efficiency": (
+            _bounded_score(plot_area / plot_and_road_area)
+            if plot_and_road_area > 0
+            else 0.0
+        ),
+        "open_space_fit": _bounded_score(1.0 - open_space_error),
+        "requested_plot_count_achievement": count_score,
+        "plot_dimension_suitability": math.exp(-dimension_error),
+        "boundary_fit": _bounded_score(boundary_fit),
+        "layout_compactness": _bounded_score(layout_compactness),
+    }
+
+
+def score_candidate(candidate: dict[str, Any]) -> dict[str, Any]:
+    """Return a bounded weighted utility score and its interpretable features."""
+    features = extract_candidate_features(candidate)
+    score = sum(FEATURE_WEIGHTS[name] * features[name] for name in FEATURE_WEIGHTS)
+    return {"score": float(score), "features": features}
+
+
+def _legacy_baseline_rank(candidate: dict[str, Any]) -> tuple[float, float, float, float]:
+    return (
+        float(candidate["buildable_utilization_percentage"]),
+        float(candidate["total_plots"]),
+        float(candidate["total_plot_area"]),
+        -float(candidate["unused_area"]),
+    )
+
+
+def recommend_orientation(
+    candidate_metrics: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """Choose the highest-scoring valid candidate; utility never relaxes validation."""
+    if not {"normal", "rotated"}.issubset(candidate_metrics):
+        raise ValueError("Both normal and rotated candidates are required.")
+
+    valid_orientations = [
+        orientation
+        for orientation in ("normal", "rotated")
+        if candidate_metrics[orientation].get("is_valid") is True
+    ]
+    if not valid_orientations:
+        raise ValueError("No independently validated layout candidate is available.")
+
+    candidate_scores = {
+        orientation: score_candidate(candidate_metrics[orientation])
+        for orientation in valid_orientations
+    }
+    baseline_orientation = max(
+        valid_orientations,
+        key=lambda orientation: _legacy_baseline_rank(
+            candidate_metrics[orientation]
+        ),
+    )
+    best_score = max(
+        candidate_scores[orientation]["score"]
+        for orientation in valid_orientations
+    )
+    tied_orientations = [
+        orientation
+        for orientation in valid_orientations
+        if math.isclose(
+            candidate_scores[orientation]["score"],
+            best_score,
+            rel_tol=0.0,
+            abs_tol=1e-12,
+        )
+    ]
+    selected_orientation = (
+        baseline_orientation
+        if baseline_orientation in tied_orientations
+        else tied_orientations[0]
+    )
+    fallback_reason = (
+        "Utility scores tied; the legacy valid-candidate baseline broke the tie."
+        if selected_orientation == baseline_orientation
+        else "Selected the independently validated candidate with the higher "
+        "multi-objective utility score."
+    )
+
+    return {
+        "method": "transparent_multi_objective_candidate_ranker",
+        "model_status": "utility_ranker",
+        "training_status": "not_trained_no_reviewed_labels",
+        "predicted_orientation": selected_orientation,
+        "rotated_probability": None,
+        "baseline_method": "legacy_valid_candidate_lexicographic_rank",
+        "baseline_orientation": baseline_orientation,
+        "selected_score": candidate_scores[selected_orientation]["score"],
+        "baseline_score": candidate_scores[baseline_orientation]["score"],
+        "candidate_scores": candidate_scores,
+        "fallback_reason": fallback_reason,
+    }

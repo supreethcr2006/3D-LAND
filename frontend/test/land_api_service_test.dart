@@ -27,6 +27,10 @@ void main() {
         expect(body['setback_distance'], 1.0);
         expect(body['open_space_percentage'], 10.0);
         expect(body['preferred_orientation'], 'auto');
+        expect(body['requested_plot_count'], 12);
+        expect(body['land_type'], 'residential');
+        expect(body['government_rule_set'], 'bengaluru_bda_declared_lpa');
+        expect(body['planning_area'], 'bengaluru_bda_declared_lpa');
         return http.Response(
           jsonEncode({
             'area': 250,
@@ -74,6 +78,10 @@ void main() {
         requirements: const LandPlanningRequirements(
           plotWidth: 10,
           plotLength: 15,
+          requestedPlotCount: 12,
+          landType: 'residential',
+          governmentRuleSet: 'bengaluru_bda_declared_lpa',
+          planningArea: 'bengaluru_bda_declared_lpa',
         ),
       );
 

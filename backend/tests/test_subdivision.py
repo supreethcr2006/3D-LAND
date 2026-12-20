@@ -1,7 +1,7 @@
 
 import json
 import pytest
-from shapely.geometry import Polygon
+from shapely.geometry import Polygon, shape
 
 from app.subdivision import (
     subdivide_rectangular_land,
@@ -11,6 +11,7 @@ from app.subdivision import (
     subdivide_land_with_roads_and_setbacks,
     regenerate_land_layout,
     export_land_layout_json,
+    _validate_layout_geometry,
 )
 
 
@@ -157,6 +158,36 @@ def test_validate_valid_subdivision():
     assert validation["is_valid"] is True
     assert validation["total_plots_checked"] == 4
     assert validation["errors"] == []
+
+
+@pytest.mark.parametrize(
+    "field,value,error_fragment",
+    [
+        ("width", 9, "Incorrect width"),
+        ("length", 9, "Incorrect length"),
+        ("area", 99, "Incorrect reported area"),
+        ("perimeter", 39, "Incorrect reported perimeter"),
+        ("area", float("nan"), "Missing or invalid reported area"),
+    ],
+)
+def test_validate_subdivision_rejects_incorrect_plot_metrics(
+    field, value, error_fragment
+):
+    boundary = [(0, 0), (20, 0), (20, 20), (0, 20)]
+    plot = {
+        "plot_id": "PLOT_001",
+        "width": 10,
+        "length": 10,
+        "area": 100,
+        "perimeter": 40,
+        "boundary": [[0, 0], [10, 0], [10, 10], [0, 10]],
+    }
+    plot[field] = value
+
+    validation = validate_subdivision(boundary, [plot], 10, 10)
+
+    assert validation["is_valid"] is False
+    assert any(error_fragment in error for error in validation["errors"])
 
 
 def test_validate_overlapping_plots():
@@ -706,6 +737,22 @@ def test_multiple_regenerations_use_the_original_boundary_without_stale_plots():
     assert third["setback_distance"] == 0.5
 
 
+def test_regeneration_recalculates_open_space_and_recommendation():
+    boundary = [(0, 0), (40, 0), (40, 30), (0, 30)]
+    initial = regenerate_land_layout(boundary, 5, 6, 2, 1, open_space_percentage=0)
+    updated = regenerate_land_layout(boundary, 5, 6, 2, 1, open_space_percentage=25)
+
+    assert initial["park_area"] == 0
+    assert initial["achieved_open_space_percentage"] == 0
+    assert updated["park_area"] > initial["park_area"]
+    assert updated["requested_open_space_percentage"] == 25
+    assert updated["achieved_open_space_percentage"] == pytest.approx(25)
+    assert updated["plots"] is not initial["plots"]
+    assert updated["recommendation"] is not initial["recommendation"]
+    assert updated["recommendation"]["open_space_achieved_percentage"] == pytest.approx(25)
+    assert updated["validation"]["is_valid"] is True
+
+
 @pytest.mark.parametrize(
     "plot_width,plot_length,road_width,setback_distance",
     [
@@ -834,6 +881,225 @@ def test_layout_supports_open_space_and_preferred_orientation():
     )
 
 
+def test_irregular_common_area_reports_actual_reserved_percentage():
+    boundary = [(0, 0), (40, 0), (30, 30), (10, 30)]
+    layout = regenerate_land_layout(
+        boundary,
+        plot_width=4,
+        plot_length=5,
+        road_width=2,
+        setback_distance=1,
+        open_space_percentage=17.5,
+    )
+    document = json.loads(export_land_layout_json(boundary, layout))
+
+    assert layout["validation"]["is_valid"] is True
+    assert layout["park_geometry"].is_valid
+    assert Polygon(boundary).covers(layout["park_geometry"])
+    assert layout["park_area"] == pytest.approx(
+        layout["open_space_base_area"] * 0.175, abs=1e-7
+    )
+    assert layout["achieved_open_space_percentage"] == pytest.approx(17.5)
+    assert document["requested_open_space_percentage"] == pytest.approx(17.5)
+    assert document["achieved_open_space_percentage"] == pytest.approx(17.5)
+    assert document["common_areas"][0]["area"] == pytest.approx(
+        shape(document["common_areas"][0]["geometry"]).area
+    )
+    assert not layout["warnings"]
+
+
+def test_auto_recommendation_ranks_valid_normal_and_rotated_layouts():
+    boundary = [(0, 0), (30, 0), (30, 30), (0, 30)]
+    layout = regenerate_land_layout(
+        boundary,
+        plot_width=10,
+        plot_length=15,
+        road_width=2,
+        setback_distance=1,
+    )
+
+    assert layout["optimization_metrics"]["normal_layout_valid"] is True
+    assert layout["optimization_metrics"]["rotated_layout_valid"] is True
+    assert layout["optimization_metrics"]["rotated_plot_count"] > (
+        layout["optimization_metrics"]["normal_plot_count"]
+    )
+    assert layout["orientation"] == "rotated"
+    assert layout["recommendation"]["method"] == "rule_based"
+    assert "utilization" in layout["recommendation"]["reason"]
+    assert layout["recommendation"]["score"] == pytest.approx(
+        layout["buildable_utilization_percentage"]
+    )
+
+
+def test_requested_plot_count_limits_generated_plots_and_reports_limit():
+    layout = regenerate_land_layout(
+        [(0, 0), (30, 0), (30, 20), (0, 20)],
+        plot_width=5,
+        plot_length=5,
+        road_width=2,
+        setback_distance=1,
+        requested_plot_count=3,
+        preferred_orientation="normal",
+    )
+
+    assert layout["requested_plot_count"] == 3
+    assert layout["total_plots"] == 3
+    assert len(layout["plots"]) == 3
+    assert any("limited" in warning for warning in layout["warnings"])
+
+
+def test_requested_plot_count_reports_when_layout_cannot_supply_count():
+    layout = regenerate_land_layout(
+        [(0, 0), (10, 0), (10, 8), (0, 8)],
+        plot_width=20,
+        plot_length=20,
+        road_width=1,
+        setback_distance=0,
+        requested_plot_count=5,
+    )
+
+    assert layout["requested_plot_count"] == 5
+    assert layout["total_plots"] == 0
+    assert any("only 0" in warning for warning in layout["warnings"])
+
+
+def test_utility_ranker_is_reported_without_claiming_a_trained_model():
+    layout = regenerate_land_layout(
+        [(0, 0), (30, 0), (30, 20), (0, 20)],
+        plot_width=5,
+        plot_length=5,
+        road_width=2,
+        setback_distance=1,
+    )
+
+    recommendation = layout["ml_recommendation"]
+    assert recommendation["model_status"] == "utility_ranker"
+    assert recommendation["training_status"] == "not_trained_no_reviewed_labels"
+    assert recommendation["predicted_orientation"] in {"normal", "rotated"}
+    assert recommendation["rotated_probability"] is None
+    assert recommendation["candidate_scores"]
+
+
+def test_geometry_and_rule_validation_precede_candidate_ranking(monkeypatch):
+    from app import subdivision
+
+    validation_calls = []
+    original_rule_validator = subdivision.validate_layout_against_rules
+    original_ranker = subdivision.recommend_orientation
+
+    def track_rule_validation(layout, rule_set, land_type, planning_area):
+        result = original_rule_validator(
+            layout, rule_set, land_type, planning_area
+        )
+        validation_calls.append((layout, result))
+        return result
+
+    def assert_candidates_valid_before_ranking(candidate_metrics):
+        assert len(validation_calls) >= 2
+        assert all(candidate["is_valid"] for candidate in candidate_metrics.values())
+        assert all(
+            "government_rule_validation" in candidate
+            for candidate in candidate_metrics.values()
+        )
+        return original_ranker(candidate_metrics)
+
+    monkeypatch.setattr(
+        subdivision, "validate_layout_against_rules", track_rule_validation
+    )
+    monkeypatch.setattr(
+        subdivision, "recommend_orientation", assert_candidates_valid_before_ranking
+    )
+    layout = regenerate_land_layout(
+        [(0, 0), (30, 0), (30, 20), (0, 20)],
+        plot_width=5,
+        plot_length=5,
+        road_width=2,
+        setback_distance=1,
+        government_rule_set="karnataka_2025_outside_lpa",
+        planning_area="karnataka_outside_lpa",
+    )
+
+    assert len(validation_calls) >= 3
+    assert all(call[1]["compliance_status"] == "unknown" for call in validation_calls)
+    assert layout["optimization_metrics"]["normal_government_rule_validation"][
+        "mandatory_rules_applied"
+    ] is False
+    assert layout["optimization_metrics"]["rotated_government_rule_validation"][
+        "mandatory_rules_applied"
+    ] is False
+
+
+def test_impossible_plot_and_open_space_request_returns_accurate_empty_layout():
+    boundary = [(0, 0), (10, 0), (10, 8), (0, 8)]
+    layout = regenerate_land_layout(
+        boundary,
+        plot_width=20,
+        plot_length=20,
+        road_width=1,
+        setback_distance=0,
+        open_space_percentage=100,
+    )
+
+    assert layout["validation"]["is_valid"] is True
+    assert layout["plots"] == []
+    assert layout["total_plot_area"] == 0
+    assert layout["achieved_open_space_percentage"] == pytest.approx(100)
+    assert any("No plots" in warning for warning in layout["warnings"])
+
+
+def test_layout_geometry_validation_reports_incorrect_dimensions_and_area():
+    land = Polygon([(0, 0), (10, 0), (10, 10), (0, 10)])
+    plot = {
+        "plot_id": "PLOT_BAD",
+        "width": 6,
+        "length": 5,
+        "area": 29,
+        "perimeter": 22,
+        "boundary": [[0, 0], [6, 0], [6, 5], [0, 5]],
+    }
+
+    validation = _validate_layout_geometry(
+        land,
+        [plot],
+        expected_width=5,
+        expected_length=5,
+        available=land,
+        road=Polygon(),
+        setback=Polygon(),
+        common_area=Polygon(),
+    )
+
+    assert any("Incorrect reported dimensions" in error for error in validation["errors"])
+    assert any("Incorrect reported area" in error for error in validation["errors"])
+
+
+def test_layout_geometry_validation_rejects_road_setback_and_common_area_conflicts():
+    land = Polygon([(0, 0), (10, 0), (10, 10), (0, 10)])
+    plot = {
+        "plot_id": "PLOT_001",
+        "width": 2,
+        "length": 2,
+        "area": 4,
+        "perimeter": 8,
+        "boundary": [[2, 2], [4, 2], [4, 4], [2, 4]],
+    }
+
+    validation = _validate_layout_geometry(
+        land,
+        [plot],
+        expected_width=2,
+        expected_length=2,
+        available=land,
+        road=Polygon([(2, 2), (3, 2), (3, 4), (2, 4)]),
+        setback=Polygon([(3, 2), (4, 2), (4, 4), (3, 4)]),
+        common_area=Polygon([(2, 2), (4, 2), (4, 4), (2, 4)]),
+    )
+
+    assert any("overlaps the road" in error for error in validation["errors"])
+    assert any("overlaps the setback" in error for error in validation["errors"])
+    assert any("overlaps a common area" in error for error in validation["errors"])
+
+
 def test_exported_layout_contains_common_area_and_recommendation():
     boundary = [(0, 0), (40, 0), (40, 30), (0, 30)]
     layout = regenerate_land_layout(
@@ -857,3 +1123,6 @@ def test_exported_layout_contains_common_area_and_recommendation():
     assert document["extrusion_height"] == 0.5
     assert document["building_height"] == 3
     assert document["recommendation"]["method"] == "rule_based"
+    assert document["recommendation"]["criteria"]
+    assert document["requested_open_space_percentage"] == pytest.approx(10)
+    assert document["achieved_open_space_percentage"] == pytest.approx(10)
