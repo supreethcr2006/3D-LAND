@@ -1,4 +1,5 @@
 import json
+import math
 import subprocess
 import sys
 from pathlib import Path
@@ -13,6 +14,7 @@ MAIN_SCRIPT = GRAPHICS_DIR / "src" / "main.py"
 BOUNDARY = [[0, 0], [20, 0], [20, 10], [0, 10], [0, 0]]
 sys.path.insert(0, str(GRAPHICS_DIR / "src"))
 
+from coordinate_utils import load_land_data
 from land_model import (
     PLOT_BOUNDARY_COLOR,
     create_layout_scene,
@@ -20,9 +22,20 @@ from land_model import (
     geometry_from_mapping,
 )
 from main import generate_land_model
+from land_model import create_3d_land, export_3d_land
+import main as main_module
+
+IRREGULAR_BOUNDARY = [
+    [0, 0],
+    [20, 0],
+    [18, 12],
+    [10, 16],
+    [0, 10],
+    [0, 0],
+]
 
 
-def write_land_json(path: Path) -> None:
+def write_land_json(path: Path, boundary=BOUNDARY) -> None:
     path.write_text(
         json.dumps(
             {
@@ -30,7 +43,7 @@ def write_land_json(path: Path) -> None:
                 "name": "Test Land",
                 "coordinate_system": "local_meters",
                 "units": "meters",
-                "boundary": BOUNDARY,
+                "boundary": boundary,
             }
         ),
         encoding="utf-8",
@@ -41,7 +54,7 @@ def assert_valid_glb(path: Path) -> None:
     mesh = trimesh.load(path, force="mesh")
     assert isinstance(mesh, trimesh.Trimesh)
     assert mesh.is_watertight
-    assert mesh.volume == 100
+    assert mesh.volume == pytest.approx(100)
 
 
 def test_generate_land_model_accepts_explicit_paths(tmp_path: Path) -> None:
@@ -54,7 +67,15 @@ def test_generate_land_model_accepts_explicit_paths(tmp_path: Path) -> None:
     assert generated_path == output_path
     assert_valid_glb(output_path)
     mesh = trimesh.load(output_path, force="mesh")
-    assert mesh.bounds.tolist() == [[0.0, 0.0, 0.0], [20.0, 10.0, 0.5]]
+    rotation = trimesh.transformations.rotation_matrix(
+        math.radians(90), [1, 0, 0]
+    )
+    mesh.apply_transform(rotation)
+    np.testing.assert_allclose(
+        mesh.bounds,
+        [[0.0, 0.0, 0.0], [20.0, 10.0, 0.5]],
+        atol=1e-12,
+    )
 
 
 def test_command_line_accepts_explicit_paths(tmp_path: Path) -> None:
@@ -77,6 +98,71 @@ def test_command_line_accepts_explicit_paths(tmp_path: Path) -> None:
     )
 
     assert_valid_glb(output_path)
+
+
+def test_cli_defaults_to_backend_sample_and_output_directory(
+    tmp_path: Path, monkeypatch
+) -> None:
+    samples_dir = tmp_path / "samples"
+    output_dir = tmp_path / "output"
+    samples_dir.mkdir()
+    output_dir.mkdir()
+    write_land_json(samples_dir / "backend_land.json")
+    monkeypatch.setattr(main_module, "SAMPLES_DIR", samples_dir)
+    monkeypatch.setattr(main_module, "OUTPUT_DIR", output_dir)
+
+    generated_path = main_module.main([])
+
+    assert generated_path == output_dir / "land_test_model.glb"
+    assert_valid_glb(generated_path)
+
+
+def test_backend_sample_preserves_precise_and_layout_boundaries(
+    tmp_path: Path, monkeypatch
+) -> None:
+    sample_path = GRAPHICS_DIR / "samples" / "backend_land.json"
+    land = load_land_data(sample_path)
+    assert land["polygon"].bounds[2] == pytest.approx(10.8528, abs=1e-4)
+    assert land["layout_polygon"].bounds == (0.0, 0.0, 12.0, 12.0)
+    assert land["layout_polygon"].area == pytest.approx(144.0)
+
+    original_create_layout_scene = main_module.create_layout_scene
+    captured = {}
+
+    def capture_layout_polygon(polygon, *args, **kwargs):
+        captured["polygon"] = polygon
+        return original_create_layout_scene(polygon, *args, **kwargs)
+
+    monkeypatch.setattr(
+        main_module, "create_layout_scene", capture_layout_polygon
+    )
+    output_path = tmp_path / "backend_layout.glb"
+
+    generated_path = generate_land_model(sample_path, output_path)
+
+    assert generated_path == output_path
+    assert captured["polygon"].bounds == (0.0, 0.0, 12.0, 12.0)
+    scene = trimesh.load(output_path, force="scene")
+    assert {"LAND", "PLOT_001", "ROAD_001"} <= set(scene.geometry)
+
+
+def test_generate_land_model_rejects_invalid_boundary(tmp_path: Path) -> None:
+    input_path = tmp_path / "invalid.json"
+    input_path.write_text(
+        json.dumps(
+            {
+                "land_id": "INVALID",
+                "name": "Invalid Land",
+                "coordinate_system": "local_meters",
+                "units": "meters",
+                "boundary": [[0, 0], [2, 2], [0, 2], [2, 0]],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="Invalid land boundary"):
+        generate_land_model(input_path, tmp_path / "invalid.glb")
 
 
 def test_layout_scene_exports_plots_road_and_common_area(tmp_path: Path) -> None:
@@ -182,6 +268,38 @@ def test_layout_scene_exports_plots_road_and_common_area(tmp_path: Path) -> None
     ))
 
 
+def test_bulk_layouts_preserve_plots_and_batch_boundaries_and_buildings() -> None:
+    plots = []
+    for index in range(257):
+        x = float(index % 20)
+        y = float(index // 20)
+        plots.append(
+            {
+                "plot_id": f"PLOT_{index:03d}",
+                "boundary": [
+                    [x, y],
+                    [x + 0.8, y],
+                    [x + 0.8, y + 0.8],
+                    [x, y + 0.8],
+                ],
+            }
+        )
+
+    scene = create_layout_scene(
+        Polygon([(0, 0), (20, 0), (20, 13), (0, 13)]),
+        plots,
+        None,
+        [],
+        building_height=3,
+    )
+
+    assert {plot["plot_id"] for plot in plots} <= set(scene.geometry)
+    assert "PLOT_BOUNDARIES" in scene.geometry
+    assert "BUILDING_MASSES" in scene.geometry
+    assert scene.geometry["PLOT_BOUNDARIES"].area == pytest.approx(257 * 0.2175)
+    assert scene.geometry["BUILDING_MASSES"].volume == pytest.approx(257 * 0.8 * 0.8 * 3)
+
+
 def test_surface_triangulation_preserves_polygon_holes() -> None:
     donut_mapping = {
         "type": "Polygon",
@@ -243,3 +361,46 @@ def test_layout_scene_clips_tolerated_component_overhang() -> None:
     scene = create_layout_scene(land, [], road, [])
 
     assert scene.geometry["ROAD_001"].bounds[0, 0] == 0
+
+
+@pytest.mark.parametrize(
+    ("boundary", "expected_max"),
+    [
+        (BOUNDARY, [20.0, 10.0, 0.5]),
+        (IRREGULAR_BOUNDARY, [20.0, 16.0, 0.5]),
+    ],
+    ids=["rectangular", "irregular"],
+)
+def test_single_land_glb_import_has_horizontal_footprint_and_vertical_thickness(
+    tmp_path: Path, boundary, expected_max
+) -> None:
+    input_path = tmp_path / "land.json"
+    output_path = tmp_path / "land.glb"
+    write_land_json(input_path, boundary)
+
+    generate_land_model(input_path, output_path)
+
+    mesh = trimesh.load(output_path, force="mesh")
+    blender_axis_rotation = trimesh.transformations.rotation_matrix(
+        math.radians(90), [1, 0, 0]
+    )
+    mesh.apply_transform(blender_axis_rotation)
+
+    assert mesh.bounds[0].tolist() == pytest.approx([0.0, 0.0, 0.0])
+    assert mesh.bounds[1].tolist() == pytest.approx(expected_max)
+
+
+def test_export_3d_land_does_not_mutate_source_mesh(tmp_path: Path) -> None:
+    mesh = create_3d_land(Polygon(BOUNDARY))
+    vertices_before = mesh.vertices.copy()
+    material_before = mesh.visual.material.baseColorFactor.copy()
+    bounds_before = mesh.bounds.copy()
+
+    export_3d_land(mesh, tmp_path / "land.glb")
+
+    np.testing.assert_array_equal(mesh.vertices, vertices_before)
+    np.testing.assert_array_equal(
+        mesh.visual.material.baseColorFactor,
+        material_before,
+    )
+    np.testing.assert_array_equal(mesh.bounds, bounds_before)
