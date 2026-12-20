@@ -15,6 +15,15 @@ FEATURE_WEIGHTS = {
     "boundary_fit": 0.15,
     "layout_compactness": 0.15,
 }
+FEATURE_DESCRIPTIONS = {
+    "plot_utilization": "Fraction of available buildable area covered by plots.",
+    "road_area_efficiency": "Fraction of plot-plus-road area used by plots.",
+    "open_space_fit": "Closeness of achieved open space to the requested percentage.",
+    "requested_plot_count_achievement": "Fraction of requested plots generated.",
+    "plot_dimension_suitability": "Closeness of generated dimensions to requested dimensions.",
+    "boundary_fit": "Measured fit of the layout against the remaining boundary.",
+    "layout_compactness": "Compactness of the generated plot arrangement.",
+}
 
 
 def _number(candidate: dict[str, Any], key: str, *, minimum: float = 0.0) -> float:
@@ -105,7 +114,35 @@ def score_candidate(candidate: dict[str, Any]) -> dict[str, Any]:
     """Return a bounded weighted utility score and its interpretable features."""
     features = extract_candidate_features(candidate)
     score = sum(FEATURE_WEIGHTS[name] * features[name] for name in FEATURE_WEIGHTS)
-    return {"score": float(score), "features": features}
+    return {
+        "score": float(score),
+        "features": features,
+        "feature_weights": FEATURE_WEIGHTS.copy(),
+        "feature_descriptions": FEATURE_DESCRIPTIONS.copy(),
+    }
+
+
+def _score_explanation(learned_model: dict[str, Any] | None) -> dict[str, Any]:
+    result = {
+        "feature_descriptions": FEATURE_DESCRIPTIONS.copy(),
+        "utility_feature_weights": FEATURE_WEIGHTS.copy(),
+    }
+    if learned_model is None:
+        result["score_explanation"] = (
+            "The fallback score is the weighted sum of the documented candidate "
+            "features; validation is performed before scoring."
+        )
+    else:
+        result["learned_model_coefficients"] = dict(
+            zip(learned_model["feature_names"], learned_model["weights"])
+        )
+        result["score_explanation"] = (
+            "Pairwise probabilities are computed by applying logistic regression "
+            "to the learned coefficient-weighted difference between candidate "
+            "feature vectors. They express agreement with the synthetic training "
+            "objective, not real-world preference."
+        )
+    return result
 
 
 def _legacy_baseline_rank(candidate: dict[str, Any]) -> tuple[float, float, float, float]:
@@ -119,6 +156,7 @@ def _legacy_baseline_rank(candidate: dict[str, Any]) -> tuple[float, float, floa
 
 def recommend_orientation(
     candidate_metrics: dict[str, dict[str, Any]],
+    model_path=None,
 ) -> dict[str, Any]:
     """Choose the highest-scoring valid candidate; utility never relaxes validation."""
     if not {"normal", "rotated"}.issubset(candidate_metrics):
@@ -142,6 +180,88 @@ def recommend_orientation(
             candidate_metrics[orientation]
         ),
     )
+    from landgen_ml.learned_ranker import (
+        load_ranker_model,
+        predict_pairwise_probability,
+    )
+
+    learned_model = load_ranker_model(model_path)
+    if learned_model is not None and {"normal", "rotated"}.issubset(
+        set(valid_orientations)
+    ):
+        normal_probability = predict_pairwise_probability(
+            learned_model,
+            candidate_scores["normal"]["features"],
+            candidate_scores["rotated"]["features"],
+        )
+        selected_orientation = (
+            "normal"
+            if normal_probability > 0.5
+            else "rotated"
+            if normal_probability < 0.5
+            else baseline_orientation
+        )
+        selected_probability = (
+            normal_probability
+            if selected_orientation == "normal"
+            else 1.0 - normal_probability
+        )
+        return {
+            **_score_explanation(learned_model),
+            "method": "trained_pairwise_logistic_regression",
+            "model_status": "trained_on_synthetic_geometry_objective_labels",
+            "training_status": "synthetic_geometry_training_only",
+            "training_limitations": (
+                "The model was trained on synthetic valid geometry and "
+                "optimization-objective labels, not planner-reviewed preferences."
+            ),
+            "predicted_orientation": selected_orientation,
+            "rotated_probability": 1.0 - normal_probability,
+            "normal_probability": normal_probability,
+            "baseline_method": "legacy_valid_candidate_lexicographic_rank",
+            "baseline_orientation": baseline_orientation,
+            "selected_score": candidate_scores[selected_orientation]["score"],
+            "selected_utility_score": candidate_scores[selected_orientation]["score"],
+            "selected_probability": selected_probability,
+            "baseline_score": candidate_scores[baseline_orientation]["score"],
+            "candidate_scores": candidate_scores,
+            "fallback_reason": (
+                "Pairwise preference probabilities tied; the legacy valid-candidate "
+                "baseline broke the tie."
+                if normal_probability == 0.5
+                else "Selected the independently validated candidate with the "
+                "higher learned pairwise preference probability."
+            ),
+            "model_evaluation": learned_model.get("evaluation"),
+        }
+    if learned_model is not None:
+        selected_orientation = valid_orientations[0]
+        return {
+            **_score_explanation(learned_model),
+            "method": "single_valid_candidate_gate",
+            "model_status": "trained_on_synthetic_geometry_objective_labels",
+            "training_status": "synthetic_geometry_training_only",
+            "training_limitations": (
+                "The model was trained on synthetic valid geometry and "
+                "optimization-objective labels, not planner-reviewed preferences."
+            ),
+            "predicted_orientation": selected_orientation,
+            "rotated_probability": None,
+            "normal_probability": None,
+            "baseline_method": "legacy_valid_candidate_lexicographic_rank",
+            "baseline_orientation": baseline_orientation,
+            "selected_score": candidate_scores[selected_orientation]["score"],
+            "selected_utility_score": candidate_scores[selected_orientation]["score"],
+            "selected_probability": None,
+            "baseline_score": candidate_scores[baseline_orientation]["score"],
+            "candidate_scores": candidate_scores,
+            "fallback_reason": (
+                "Only one candidate passed independent validation; it was selected "
+                "without a model comparison."
+            ),
+            "model_evaluation": learned_model.get("evaluation"),
+        }
+
     best_score = max(
         candidate_scores[orientation]["score"]
         for orientation in valid_orientations
@@ -169,6 +289,7 @@ def recommend_orientation(
     )
 
     return {
+        **_score_explanation(None),
         "method": "transparent_multi_objective_candidate_ranker",
         "model_status": "utility_ranker",
         "training_status": "not_trained_no_reviewed_labels",
@@ -177,6 +298,8 @@ def recommend_orientation(
         "baseline_method": "legacy_valid_candidate_lexicographic_rank",
         "baseline_orientation": baseline_orientation,
         "selected_score": candidate_scores[selected_orientation]["score"],
+        "selected_utility_score": candidate_scores[selected_orientation]["score"],
+        "selected_probability": None,
         "baseline_score": candidate_scores[baseline_orientation]["score"],
         "candidate_scores": candidate_scores,
         "fallback_reason": fallback_reason,

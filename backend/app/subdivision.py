@@ -1,14 +1,17 @@
 
 import json
 from collections.abc import Sequence
-from math import isfinite
+from math import ceil, floor, isfinite
 from shapely.geometry import Polygon, box, mapping
 from shapely.ops import unary_union
 
 from landgen_ml.recommendation import (
     recommend_orientation,
 )
-from app.planning_rules import validate_layout_against_rules
+from app.planning_rules import (
+    validate_configurable_constraints,
+    validate_layout_against_rules,
+)
 from shapely.strtree import STRtree
 
 
@@ -61,8 +64,10 @@ def _validated_land(
 
     if land.is_empty or not land.is_valid:
         raise ValueError("Invalid land boundary.")
-    if land.area <= 0:
-        raise ValueError("Land area must be greater than zero.")
+    if not isfinite(land.area) or land.area <= 0:
+        raise ValueError("Land area must be a finite positive number.")
+    if not isfinite(land.length) or land.length <= 0:
+        raise ValueError("Land perimeter must be a finite positive number.")
     return land
 
 
@@ -508,6 +513,9 @@ def subdivide_land_with_roads_and_setbacks(
     land_type: str | None = None,
     government_rule_set: str | None = None,
     planning_area: str | None = None,
+    minimum_plot_count: int | None = None,
+    maximum_plot_count: int | None = None,
+    planning_constraints: dict | None = None,
 ) -> dict:
     """Generate non-overlapping rectangular plots in the available land."""
     plot_width, plot_length = _validated_dimensions(plot_width, plot_length)
@@ -522,6 +530,60 @@ def subdivide_land_with_roads_and_setbacks(
         raise ValueError("Open-space percentage must be between 0 and 100.")
     if preferred_orientation not in {"auto", "normal", "rotated"}:
         raise ValueError("Preferred orientation must be auto, normal, or rotated.")
+    for name, count in (
+        ("minimum_plot_count", minimum_plot_count),
+        ("maximum_plot_count", maximum_plot_count),
+        ("requested_plot_count", requested_plot_count),
+    ):
+        if count is not None and (
+            not isinstance(count, int) or isinstance(count, bool) or count < 1
+        ):
+            raise ValueError(f"{name} must be a positive integer.")
+    if (
+        minimum_plot_count is not None
+        and maximum_plot_count is not None
+        and minimum_plot_count > maximum_plot_count
+    ):
+        raise ValueError("minimum_plot_count must not exceed maximum_plot_count.")
+    if planning_constraints is not None and not isinstance(planning_constraints, dict):
+        raise ValueError("Planning constraints must be an object.")
+    if planning_constraints:
+        configured_minimum = planning_constraints.get("minimum_plot_count")
+        configured_maximum = planning_constraints.get("maximum_plot_count")
+        for name, count in (
+            ("minimum_plot_count", configured_minimum),
+            ("maximum_plot_count", configured_maximum),
+        ):
+            if count is not None and (
+                not isinstance(count, int) or isinstance(count, bool) or count < 1
+            ):
+                raise ValueError(f"{name} must be a positive integer.")
+        if (
+            configured_minimum is not None
+            and configured_maximum is not None
+            and configured_minimum > configured_maximum
+        ):
+            raise ValueError(
+                "minimum_plot_count must not exceed maximum_plot_count."
+            )
+        if configured_minimum is not None:
+            minimum_plot_count = max(
+                minimum_plot_count or configured_minimum,
+                configured_minimum,
+            )
+        if configured_maximum is not None:
+            maximum_plot_count = min(
+                maximum_plot_count or configured_maximum,
+                configured_maximum,
+            )
+        if (
+            minimum_plot_count is not None
+            and maximum_plot_count is not None
+            and minimum_plot_count > maximum_plot_count
+        ):
+            raise ValueError(
+                "minimum_plot_count must not exceed maximum_plot_count."
+            )
 
     park_geometry = Polygon()
     park_area = 0.0
@@ -555,6 +617,78 @@ def subdivide_land_with_roads_and_setbacks(
             return []
 
         min_x, min_y, max_x, max_y = available.bounds
+        if (planning_constraints or {}).get("require_road_access") is True:
+            road_geometry = layout["road_geometry"]
+            if road_geometry.is_empty:
+                return []
+            tolerance = float(
+                (planning_constraints or {}).get("road_access_tolerance", 1e-6)
+            )
+            road_parts = (
+                list(road_geometry.geoms)
+                if hasattr(road_geometry, "geoms")
+                else [road_geometry]
+            )
+
+            def positions(low, high, size, origins):
+                result = set()
+                for origin in origins:
+                    first = ceil((low - origin - 1e-9) / size)
+                    last = floor((high - size - origin + 1e-9) / size)
+                    for step in range(first, last + 1):
+                        result.add(round(origin + step * size, 10))
+                return sorted(result)
+
+            x_origins = [min_x, max_x - width]
+            y_origins = [min_y, max_y - length]
+            for road_part in road_parts:
+                road_min_x, road_min_y, road_max_x, road_max_y = road_part.bounds
+                x_origins.extend((road_min_x - width, road_max_x))
+                y_origins.extend((road_min_y - length, road_max_y))
+            x_positions = positions(min_x, max_x, width, x_origins)
+            y_positions = positions(min_y, max_y, length, y_origins)
+            accessible_candidates = {}
+            for y1 in y_positions:
+                for x1 in x_positions:
+                    candidate = box(x1, y1, x1 + width, y1 + length)
+                    if (
+                        available.covers(candidate)
+                        and candidate.distance(road_geometry) <= tolerance
+                    ):
+                        accessible_candidates[candidate.bounds] = candidate
+
+            plots = []
+            occupied = []
+            for candidate in sorted(
+                accessible_candidates.values(),
+                key=lambda polygon: (polygon.bounds[1], polygon.bounds[0]),
+            ):
+                if any(
+                    candidate.intersection(existing).area > 1e-8
+                    for existing in occupied
+                ):
+                    continue
+                plot_id = f"PLOT_{len(plots) + 1:03d}"
+                coordinates = [
+                    [float(x), float(y)]
+                    for x, y in list(candidate.exterior.coords)[:-1]
+                ]
+                plots.append(
+                    (
+                        candidate,
+                        {
+                            "plot_id": plot_id,
+                            "width": float(width),
+                            "length": float(length),
+                            "area": float(candidate.area),
+                            "perimeter": float(candidate.length),
+                            "boundary": coordinates,
+                        },
+                    )
+                )
+                occupied.append(candidate)
+            return plots
+
         columns = int((max_x - min_x + 1e-9) // width)
         rows = int((max_y - min_y + 1e-9) // length)
         plots = []
@@ -593,11 +727,15 @@ def subdivide_land_with_roads_and_setbacks(
         "normal": len(normal_plots),
         "rotated": len(rotated_plots),
     }
-    if requested_plot_count is not None:
-        if requested_plot_count < 1:
-            raise ValueError("requested_plot_count must be at least 1.")
-        normal_plots = normal_plots[:requested_plot_count]
-        rotated_plots = rotated_plots[:requested_plot_count]
+    plot_count_caps = [
+        count
+        for count in (requested_plot_count, maximum_plot_count)
+        if count is not None
+    ]
+    if plot_count_caps:
+        plot_count_cap = min(plot_count_caps)
+        normal_plots = normal_plots[:plot_count_cap]
+        rotated_plots = rotated_plots[:plot_count_cap]
     setback_only = land.difference(land.buffer(-setback_distance)).difference(
         layout["road_geometry"]
     )
@@ -661,7 +799,40 @@ def subdivide_land_with_roads_and_setbacks(
             land_type,
             planning_area,
         )
-        errors = [*validation["errors"], *rule_validation["errors"]]
+        planning_validation = validate_configurable_constraints(
+            {
+                "plots": candidate_data,
+                "road_width": road_width,
+                "setback_distance": setback_distance,
+                "buildable_area": available.area,
+                "achieved_open_space_percentage": achieved_open_space,
+                "land_geometry": land,
+                "road_geometry": layout["road_geometry"],
+            },
+            planning_constraints,
+        )
+        if minimum_plot_count is not None and len(candidate_data) < minimum_plot_count:
+            message = (
+                f"Layout has {len(candidate_data)} plots; minimum_plot_count "
+                f"is {minimum_plot_count}."
+            )
+            suggestion = "Reduce plot dimensions or relax minimum_plot_count."
+            planning_validation["errors"].append(message)
+            planning_validation["suggestions"].append(suggestion)
+            planning_validation["rule_results"].append(
+                {
+                    "rule": "minimum_plot_count",
+                    "status": "failed",
+                    "message": message,
+                    "suggestion": suggestion,
+                }
+            )
+            planning_validation["is_valid"] = False
+        errors = [
+            *validation["errors"],
+            *rule_validation["errors"],
+            *planning_validation["errors"],
+        ]
         return {
             "total_plots": len(candidate_data),
             "total_plot_area": total_plot_area,
@@ -673,6 +844,8 @@ def subdivide_land_with_roads_and_setbacks(
             "achieved_open_space_percentage": achieved_open_space,
             "requested_open_space_percentage": float(open_space_percentage),
             "requested_plot_count": requested_plot_count,
+            "minimum_plot_count": minimum_plot_count,
+            "maximum_plot_count": maximum_plot_count,
             "plot_width": float(width),
             "plot_length": float(length),
             "requested_plot_width": float(plot_width),
@@ -682,6 +855,7 @@ def subdivide_land_with_roads_and_setbacks(
             "is_valid": not errors,
             "errors": errors,
             "government_rule_validation": rule_validation,
+            "planning_constraint_validation": planning_validation,
         }
 
     normal_metrics = candidate_metrics(normal_plots, plot_width, plot_length)
@@ -697,6 +871,25 @@ def subdivide_land_with_roads_and_setbacks(
             name: candidates[name][3]
             for name in ("normal", "rotated")
         }
+        if (
+            minimum_plot_count is not None
+            or maximum_plot_count is not None
+            or planning_constraints
+        ) and not any(
+            candidate["is_valid"]
+            for candidate in candidate_metrics_by_orientation.values()
+        ):
+            violations = sorted(
+                {
+                    error
+                    for candidate in candidate_metrics_by_orientation.values()
+                    for error in candidate["errors"]
+                }
+            )
+            raise ValueError(
+                "No feasible layout satisfies the configured plot-count or "
+                "planning constraints: " + "; ".join(violations)
+            )
         ml_recommendation = recommend_orientation(
             candidate_metrics_by_orientation,
         )
@@ -801,6 +994,14 @@ def subdivide_land_with_roads_and_setbacks(
             "rotated_government_rule_validation": rotated_metrics[
                 "government_rule_validation"
             ],
+            "normal_planning_constraint_validation": normal_metrics[
+                "planning_constraint_validation"
+            ],
+            "rotated_planning_constraint_validation": rotated_metrics[
+                "planning_constraint_validation"
+            ],
+            "normal_candidate_metrics": normal_metrics,
+            "rotated_candidate_metrics": rotated_metrics,
             "normal_land_utilization_percentage": (
                 float(normal_area / land.area * 100) if land.area else 0.0
             ),
@@ -840,6 +1041,8 @@ def _validated_dimensions(width: float, length: float) -> tuple[float, float]:
         raise ValueError("Plot dimensions must be finite numbers.")
     if width <= 0 or length <= 0:
         raise ValueError("Plot dimensions must be greater than zero.")
+    if not isfinite(width * length):
+        raise ValueError("Requested plot area must be finite.")
     return width, length
 
 
@@ -984,6 +1187,9 @@ def regenerate_land_layout(
     land_type: str | None = None,
     government_rule_set: str | None = None,
     planning_area: str | None = None,
+    minimum_plot_count: int | None = None,
+    maximum_plot_count: int | None = None,
+    planning_constraints: dict | None = None,
 ) -> dict:
     """Regenerate and validate a complete layout from the original boundary."""
     plot_width, plot_length = _validated_dimensions(plot_width, plot_length)
@@ -1006,6 +1212,9 @@ def regenerate_land_layout(
         land_type=land_type,
         government_rule_set=government_rule_set,
         planning_area=planning_area,
+        minimum_plot_count=minimum_plot_count,
+        maximum_plot_count=maximum_plot_count,
+        planning_constraints=planning_constraints,
     )
 
     if requested_plot_count is not None:
@@ -1159,10 +1368,18 @@ def regenerate_land_layout(
         float(building_height) if building_height is not None else None
     )
     layout["requested_plot_count"] = requested_plot_count
+    selected_candidate_metrics = layout["optimization_metrics"][
+        f'{layout["orientation"]}_candidate_metrics'
+    ]
+    layout["minimum_plot_count"] = selected_candidate_metrics["minimum_plot_count"]
+    layout["maximum_plot_count"] = selected_candidate_metrics["maximum_plot_count"]
     layout["land_type"] = land_type
     layout["government_rule_set"] = rule_validation["rule_set"]
     layout["planning_area"] = planning_area
     layout["government_rule_validation"] = rule_validation
+    layout["planning_constraint_validation"] = layout["optimization_metrics"][
+        f"{layout['orientation']}_planning_constraint_validation"
+    ]
     layout["optimization_metrics"]["selected_plot_count"] = len(layout["plots"])
     layout["optimization_metrics"]["selected_total_plot_area"] = layout[
         "total_plot_area"
@@ -1215,6 +1432,9 @@ def regenerate_land_layout(
         "is_valid": not validation_errors,
         "total_plots_checked": validation["total_plots_checked"],
         "errors": validation_errors,
+        "planning_constraint_validation": layout[
+            "planning_constraint_validation"
+        ],
     }
     if validation_errors:
         raise RuntimeError(
@@ -1302,10 +1522,15 @@ def export_land_layout_json(
         ),
         "selected_orientation": layout["orientation"],
         "requested_plot_count": layout["requested_plot_count"],
+        "minimum_plot_count": layout["minimum_plot_count"],
+        "maximum_plot_count": layout["maximum_plot_count"],
         "land_type": layout["land_type"],
         "government_rule_set": layout["government_rule_set"],
         "planning_area": layout["planning_area"],
         "government_rule_validation": layout["government_rule_validation"],
+        "planning_constraint_validation": layout[
+            "planning_constraint_validation"
+        ],
         "ml_recommendation": layout["ml_recommendation"],
         "optimization_metrics": layout["optimization_metrics"],
         "recommendation": layout["recommendation"],

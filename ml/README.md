@@ -1,105 +1,105 @@
 # LandGen layout recommendation
 
-## Architecture
+The backend generates normal and 90-degree-rotated plot layouts. Geometry and
+configured planning constraints are validated before candidates are ranked.
+The learned ranker only compares candidates that have already passed these
+checks; it cannot override geometry or applicable mandatory planning rules.
 
-The backend generates normal and 90-degree-rotated layout candidates. Before
-ranking, it independently validates each candidate's plot geometry and applies
-any verified, in-scope government rules through the backend planning-rule
-engine. Invalid candidates are excluded from recommendation. The ranker cannot
-waive geometric or mandatory planning constraints.
+## Installation
 
-The current recommender is a deterministic, interpretable multi-objective
-utility ranker, not a trained ML model. It calculates bounded 0-to-1 scores for
-each candidate and combines them with these explicit weights:
+The learned ranker and inference code use only the Python standard library.
+Training generates layouts through the backend geometry engine, so install the
+backend requirements and expose the local ML package before running the
+training script:
 
-| Candidate feature | Weight | Interpretation |
-| --- | ---: | --- |
-| Plot utilization | 0.20 | Plot area divided by available plot area. |
-| Road-area efficiency | 0.10 | Plot area divided by plot plus road area. |
-| Open-space fit | 0.10 | Closeness of achieved to requested open-space percentage. |
-| Requested plot-count achievement | 0.15 | Requested maximum count achieved, or neutral when no count is requested. |
-| Plot-dimension suitability | 0.15 | Match between actual and requested dimensions, allowing rotation. |
-| Boundary fit | 0.15 | Share of unoccupied area in its largest connected component. |
-| Layout compactness | 0.15 | Occupied plot area relative to its convex hull. |
-
-These are product preference heuristics, not legal standards. The previous
-lexicographic rule-based candidate ranking is retained as a tie-breaker and
-evaluation comparator. `ml_recommendation` remains in the backend response for
-compatibility; `model_status` is `utility_ranker`, `training_status` is
-`not_trained_no_reviewed_labels`, and `rotated_probability` is `null` because
-the current ranker does not produce probabilities.
-
-## Existing model and labels
-
-The legacy model in `models/layout_orientation_model.json` is a NumPy logistic
-regression classifier trained to predict normal versus rotated orientation.
-Its eight inputs are land area, land width and length, requested plot width and
-length, road width, setback distance, and requested open-space percentage.
-
-The 5,000-row `datasets/layout_orientation_training_data.csv` was generated
-synthetically. Each label is calculated from normal and rotated plot counts
-using the same deterministic geometry formula implemented by the legacy
-baseline. Thus the labels describe the baseline's choice, not independently
-reviewed layout quality or user preference. The baseline's 100% label agreement
-is true by construction; the logistic model's historical 65% holdout accuracy
-is lower because its linear decision boundary cannot reliably represent the
-discrete floor-division/count comparisons. The features do not directly include
-the label, but reproducing this target is not a useful supervised-learning
-objective.
-
-The legacy model file and dataset are retained for comparison, but are not
-loaded by current recommendation inference.
-
-## Training readiness
-
-No reliable, planner-reviewed preference labels are currently available.
-Therefore supervised training is intentionally withheld; running the
-readiness check does not overwrite the legacy model or synthetic dataset:
-
-```sh
-python ml/training/train_layout_model.py
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r backend\requirements-dev.txt
+$env:PYTHONPATH = "ml\src;backend"
 ```
 
-Before fitting a learned ranking model, collect reviewed pairwise or graded
-candidate preferences with parcel context, user requirements, and verified
-applicable constraints. Keep parcels or jurisdictions separated between
-training and evaluation to prevent related candidate layouts from leaking
-across splits.
+From the repository root, run `py -3.12 -m pytest -q ml\tests` to validate the
+ranker and training workflow.
 
-## Evaluation
+## Learned pairwise ranker
 
-Run the independent synthetic candidate-pair comparison:
+`landgen_ml.learned_ranker` implements pairwise logistic regression using the
+Python standard library. It learns from seven features extracted from each
+valid candidate: plot utilization, road-area efficiency, open-space fit,
+requested plot-count achievement, plot-dimension suitability, residual
+boundary fit, and layout compactness. Its JSON model contains the coefficients,
+feature schema, training provenance, and evaluation report. JSON is validated
+before loading; inference does not execute serialized code.
 
-```sh
-python ml/evaluation/evaluate_model.py
+Train and evaluate a reproducible model from the repository root:
+
+```powershell
+py -3.12 ml/training/train_layout_model.py --samples 500 --seed 2026 --epochs 1200
 ```
 
-It generates a fixed-seed scenario set separate from the training CSV and
-reports legacy-baseline agreement, mean utility for the ranker's selections
-and baseline selections, their mean utility difference, skipped pairs, and
-invalid-candidate selections. It reports no accuracy because there are no
-independently established preference labels. These metrics measure behavior
-under the ranker's own specified synthetic features; they do not prove
-real-world preference quality or government compliance.
+The trainer uses backend polygon and subdivision functions to generate normal
+and rotated candidates for synthetic axis-aligned rectangular parcels.
+Training and held-out examples are separate scenarios. The generated CSV is
+validated for its exact feature schema, unique scenario IDs, legal split and
+orientation labels, finite feature values, and non-empty train/test partitions
+before the run completes. Outputs are:
 
-Run focused tests with:
+- `datasets/layout_ranker_synthetic.csv`
+- `models/layout_ranker.json`
+- `evaluation/learned_ranker_metrics.json`
 
-```sh
-python -m pytest -q ml/tests
+The checked-in model was trained on 400 synthetic scenarios and evaluated on
+100 separate synthetic scenarios. It achieved 90% agreement with the
+synthetic geometry objective and a 0.388 held-out log loss for that objective.
+These are not real-world preference accuracy metrics: labels are generated by
+a declared lexicographic objective (plot count, total plot area, lower
+leftover area, residual boundary fit, and layout compactness). They are not
+planner-reviewed preferences, survey data, or legal standards. The model
+should be treated as an experimental learned approximation until independently
+reviewed candidate preferences are collected and evaluated.
+
+At inference, `ml_recommendation` reports the predicted orientation,
+probability, training limitations, and per-candidate utility features. A
+missing model file falls back to the transparent utility ranker; an invalid
+model fails explicitly. If only one candidate passes validation, it is chosen
+without a model comparison. Responses include feature descriptions, the
+fallback utility weights, and (for a provenance-validated trained model) the
+learned coefficient for each feature. These explain how the score was formed;
+they do not imply that the synthetic objective matches human or regulatory
+preferences.
+
+## Legacy artifacts and evaluation
+
+`datasets/layout_orientation_training_data.csv` and
+`models/layout_orientation_model.json` are retained legacy artifacts. Their
+synthetic labels reproduce a plot-count heuristic and those artifacts are not
+loaded by inference.
+
+The legacy ranker sanity check remains available:
+
+```powershell
+py -3.12 ml/evaluation/evaluate_model.py
 ```
 
-The synthetic comparison is a regression/sanity check, not an external
-benchmark. A zero invalid-candidate selection count verifies the hard
-validation gate in the evaluation scenarios. Real-world evaluation remains
-blocked on independent expert/user judgments.
+It compares the former transparent utility ranker with its lexicographic
+baseline. This check is not an evaluation of user preference or the trained
+pairwise model.
 
-## Limitations
+Run the ML tests:
 
-- The current scoring weights are explicit heuristics and require product and
-  planner review; no learning is performed.
-- Rectangular-grid alternatives are limited to normal and 90-degree rotations.
-- The candidate geometry and planning-rule validators remain authoritative.
-- An unverified or inapplicable government rule set remains unknown; the
-  ranker never treats it as compliant.
-- Synthetic data and scores do not establish legal compliance, approval, or
-  production readiness.
+```powershell
+py -3.12 -m pytest -q ml/tests
+```
+
+## Planning and geometry limitations
+
+- Candidate generation currently compares rectangular grids in the normal and
+  90-degree-rotated orientations; it is not a general parcel tessellator.
+- Legal thresholds are supplied by configurable planning constraints or
+  verified jurisdictional rule sets. Defaults are not asserted to be legally
+  approved.
+- Invalid geometry and mandatory constraint failures exclude a candidate
+  before recommendation.
+- Synthetic data, model probabilities, and geometry scores do not establish
+  legal compliance, authority approval, or real-world user preference.

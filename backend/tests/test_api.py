@@ -95,6 +95,244 @@ def test_valid_boundary_returns_metrics():
     assert_metric_response(response.json())
 
 
+def test_land_classification_endpoint_returns_geometric_shape_features():
+    response = client.post(
+        "/api/v1/lands/classify",
+        json={
+            "coordinates": RECTANGLE,
+            "small_area_max": 3000,
+            "large_area_min": 5000,
+        },
+    )
+
+    assert response.status_code == 200
+    result = response.json()
+    assert "rectangular" in result["classifications"]
+    assert "small_area" in result["classifications"]
+    assert result["features"]["area"] == pytest.approx(2400, rel=1e-4)
+    assert result["features"]["boundary_vertex_count"] == 4
+    assert result["explanations"]["rectangular"]
+
+
+def test_land_classification_endpoint_rejects_overlapping_area_thresholds():
+    response = client.post(
+        "/api/v1/lands/classify",
+        json={
+            "coordinates": RECTANGLE,
+            "small_area_max": 3000,
+            "large_area_min": 2000,
+        },
+    )
+
+    assert response.status_code == 422
+
+
+def test_recommendation_endpoint_returns_layout_and_both_alternatives():
+    response = client.post(
+        "/api/v1/lands/recommendations",
+        json={
+            "coordinates": RECTANGLE,
+            "plot_width": 5,
+            "plot_length": 5,
+            "road_width": 4,
+            "setback_distance": 1,
+            "minimum_plot_count": 1,
+            "planning_constraints": {
+                "minimum_plot_area": 20,
+                "require_connected_roads": True,
+            },
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert {"normal", "rotated"} == set(result["alternatives"])
+    assert result["layout"]["plots"]
+    assert result["validation"]["is_valid"] is True
+    assert result["recommendation"]["orientation"] in {"normal", "rotated"}
+
+
+def test_recommendation_endpoint_rejects_impossible_minimum_plot_count():
+    response = client.post(
+        "/api/v1/lands/recommendations",
+        json={
+            "coordinates": RECTANGLE,
+            "plot_width": 100,
+            "plot_length": 100,
+            "road_width": 4,
+            "setback_distance": 1,
+            "minimum_plot_count": 1,
+        },
+    )
+
+    assert response.status_code == 422
+
+
+def test_recommendation_endpoint_rejects_when_no_plot_fits_without_count_rule():
+    response = client.post(
+        "/api/v1/lands/recommendations",
+        json={
+            "coordinates": RECTANGLE,
+            "plot_width": 100,
+            "plot_length": 100,
+            "road_width": 4,
+            "setback_distance": 1,
+        },
+    )
+
+    assert response.status_code == 422
+    assert "No plots" in response.json()["detail"]
+
+
+def test_plot_area_constraints_require_subdivision_dimensions(artifact_directories):
+    response = client.post(
+        "/api/v1/lands",
+        json={"coordinates": RECTANGLE, "min_plot_area": 25},
+    )
+
+    assert response.status_code == 422
+    assert "Plot dimensions are required" in response.json()["detail"]
+    samples_dir, output_dir = artifact_directories
+    assert list(samples_dir.iterdir()) == []
+    assert list(output_dir.iterdir()) == []
+
+
+def test_plot_area_constraint_range_is_validated():
+    response = client.post(
+        "/api/v1/lands",
+        json={
+            "coordinates": RECTANGLE,
+            "plot_width": 5,
+            "plot_length": 5,
+            "min_plot_area": 30,
+            "max_plot_area": 20,
+        },
+    )
+
+    assert response.status_code == 422
+    assert "min_plot_area must not exceed max_plot_area" in response.text
+
+
+def test_csv_generation_accepts_the_same_planning_constraints_as_json(
+    artifact_directories,
+):
+    response = client.post(
+        "/api/v1/lands/upload",
+        files={"file": ("boundary.csv", RECTANGLE_CSV)},
+        data={
+            "land_id": "csv-planned-lot",
+            "plot_width": 5,
+            "plot_length": 5,
+            "min_plot_area": 20,
+            "planning_constraints": json.dumps(
+                {
+                    "minimum_plot_count": 1,
+                    "minimum_plot_area": 20,
+                    "require_road_access": True,
+                }
+            ),
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["layout"]["plots"]
+    assert result["layout"]["planning_constraint_validation"]["is_valid"] is True
+
+
+def test_csv_generation_rejects_malformed_planning_constraints(
+    artifact_directories,
+):
+    response = client.post(
+        "/api/v1/lands/upload",
+        files={"file": ("boundary.csv", RECTANGLE_CSV)},
+        data={
+            "land_id": "csv-invalid-constraints",
+            "plot_width": 5,
+            "plot_length": 5,
+            "planning_constraints": "{invalid",
+        },
+    )
+
+    assert response.status_code == 422
+    assert "valid JSON object" in response.json()["detail"]
+    samples_dir, output_dir = artifact_directories
+    assert list(samples_dir.iterdir()) == []
+    assert list(output_dir.iterdir()) == []
+
+
+def test_layout_comparison_endpoint_does_not_recommend_invalid_geometry():
+    boundary = [[0, 0], [20, 0], [20, 10], [0, 10], [0, 0]]
+    road = {
+        "width": 2,
+        "geometry": {
+            "type": "Polygon",
+            "coordinates": [[[0, 4], [20, 4], [20, 6], [0, 6], [0, 4]]],
+        },
+    }
+
+    def plot(plot_id, y1, y2):
+        return {
+            "plot_id": plot_id,
+            "width": 4,
+            "length": 3,
+            "area": 12,
+            "boundary": [[1, y1], [5, y1], [5, y2], [1, y2]],
+        }
+
+    response = client.post(
+        "/api/v1/lands/compare-layouts",
+        json={
+            "land_boundary": boundary,
+            "layouts": [
+                {"layout_id": "invalid", "road": road, "plots": [plot("P1", 4, 7)]},
+                {"layout_id": "valid", "road": road, "plots": [plot("P1", 1, 4)]},
+            ],
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["recommended_layout_id"] == "valid"
+    assert result["alternatives"][0]["is_valid"] is False
+
+
+def test_planning_validation_endpoint_returns_exact_constraint_violation():
+    response = client.post(
+        "/api/v1/planning/validate-layout",
+        json={
+            "land_boundary": [[0, 0], [20, 0], [20, 10], [0, 10], [0, 0]],
+            "layout": {
+                "layout_id": "CHECK",
+                "road": {
+                    "width": 2,
+                    "geometry": {
+                        "type": "Polygon",
+                        "coordinates": [
+                            [[0, 4], [20, 4], [20, 6], [0, 6], [0, 4]]
+                        ],
+                    },
+                },
+                "plots": [
+                    {
+                        "plot_id": "P1",
+                        "width": 4,
+                        "length": 3,
+                        "area": 12,
+                        "boundary": [[1, 1], [5, 1], [5, 4], [1, 4]],
+                    }
+                ],
+            },
+            "planning_constraints": {"minimum_plot_count": 2},
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["is_valid"] is False
+    assert any("minimum_plot_count" in error for error in result["errors"])
+
+
 def test_valid_boundary_accepts_supported_crs_metadata():
     response = client.post(
         "/api/v1/boundaries/validate",
@@ -298,11 +536,14 @@ def test_layout_accepts_plot_count_land_type_and_rule_fields(
         layout["government_rule_validation"]["mandatory_rules_applied"]
         is False
     )
-    assert layout["ml_recommendation"]["model_status"] == "utility_ranker"
-    assert layout["ml_recommendation"]["training_status"] == (
-        "not_trained_no_reviewed_labels"
+    assert (
+        layout["ml_recommendation"]["model_status"]
+        == "trained_on_synthetic_geometry_objective_labels"
     )
-    assert layout["ml_recommendation"]["rotated_probability"] is None
+    assert layout["ml_recommendation"]["training_status"] == (
+        "synthetic_geometry_training_only"
+    )
+    assert layout["ml_recommendation"]["rotated_probability"] is not None
 
 
 def test_api_rejects_generation_when_no_candidate_passes_planning_rules(

@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "algorithm": "pairwise_logistic_regression",
+  "feature_names": [
+    "plot_utilization",
+    "road_area_efficiency",
+    "open_space_fit",
+    "requested_plot_count_achievement",
+    "plot_dimension_suitability",
+    "boundary_fit",
+    "layout_compactness"
+  ],
+  "weights": [
+    4.971512168300063,
+    1.588065428749381,
+    0.0,
+    0.0,
+    0.0,
+    -0.3474369957577584,
+    0.9234469125802671
+  ],
+  "intercept": -0.04750623347188178,
+  "training_status": "trained_on_synthetic_geometry_objective_labels",
+  "training_seed": 2026,
+  "training_scenarios": 400,
+  "evaluation": {
+    "evaluation_type": "held_out_synthetic_geometry_objective_pairs",
+    "seed": 2026,
+    "synthetic_scenarios": 500,
+    "training_scenarios": 400,
+    "test_scenarios": 100,
+    "test_accuracy_against_synthetic_objective": 0.9,
+    "test_log_loss_against_synthetic_objective": 0.387511350953124,
+    "training_data": "Backend-generated normal/rotated alternatives for synthetic axis-aligned rectangular parcels; no survey data.",
+    "label_definition": "Lexicographic comparison of valid generated alternatives by plot count, plot area, lower leftover area, residual boundary fit, and layout compactness.",
+    "independent_preference_labels": false,
+    "government_compliance_claim": false,
+    "limitations": "Holdout metrics measure agreement with the synthetic geometry objective only. They are not real-world preference accuracy, planning approval, or legal compliance.",
+    "dataset_validation": {
+      "scenario_count": 500,
+      "train": 400,
+      "test": 100
+    }
+  }
+}

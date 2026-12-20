@@ -6,6 +6,7 @@ from typing import Literal
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from app import graphics_integration as graphics_integration_module
@@ -19,11 +20,16 @@ from app.graphics_integration import (
     normalize_land_id,
 )
 from app.geometry import validate_boundary
+from app.land_classification import classify_land
+from app.layout_comparison import compare_layouts
 from app.schemas import (
     BoundaryRequest,
     BoundaryValidationResult,
+    LandClassificationRequest,
     LandGenerationRequest,
     LandGenerationResult,
+    LayoutComparisonRequest,
+    PlanningValidationRequest,
 )
 from app.survey_files import parse_survey_csv
 from app.subdivision import regenerate_land_layout, export_land_layout_json
@@ -86,6 +92,11 @@ def _generate_land_response(
     layout_payload = None
     layout_export = None
     boundary = validation.local_coordinates
+    constraints = (
+        request.planning_constraints.model_dump(exclude_none=True)
+        if request.planning_constraints is not None
+        else None
+    )
     try:
         resolved_generation_id = normalize_land_id(request.land_id)
     except InvalidLandIdError as error:
@@ -118,6 +129,9 @@ def _generate_land_response(
                 land_type=request.land_type,
                 government_rule_set=request.government_rule_set,
                 planning_area=request.planning_area,
+                minimum_plot_count=request.minimum_plot_count,
+                maximum_plot_count=request.maximum_plot_count,
+                planning_constraints=constraints,
             )
             layout_export = json.loads(
                 export_land_layout_json(
@@ -131,6 +145,20 @@ def _generate_land_response(
             raise HTTPException(status_code=422, detail=str(error)) from error
         except RuntimeError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
+    elif (
+        request.minimum_plot_count is not None
+        or request.maximum_plot_count is not None
+        or request.min_plot_area is not None
+        or request.max_plot_area is not None
+        or constraints
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "Plot dimensions are required when plot-area, plot-count, or "
+                "planning constraints are supplied."
+            ),
+        )
 
     try:
         resolved_land_id = generate_land_artifacts(
@@ -156,6 +184,7 @@ def _generate_land_response(
         model_download_url=str(
             http_request.url_for("download_land_model", land_id=resolved_land_id)
         ),
+        classification=classify_land(validation.local_coordinates),
         layout=layout_payload,
     )
 
@@ -199,6 +228,14 @@ async def create_land_from_upload(
     extrusion_height: float = Form(default=0.5),
     building_height: float | None = Form(default=None),
     requested_plot_count: int | None = Form(default=None, ge=1),
+    minimum_plot_count: int | None = Form(default=None, ge=1),
+    maximum_plot_count: int | None = Form(default=None, ge=1),
+    min_plot_area: float | None = Form(default=None, ge=0),
+    max_plot_area: float | None = Form(default=None, ge=0),
+    planning_constraints: str | None = Form(
+        default=None,
+        description="Optional JSON object containing configurable structural constraints.",
+    ),
     land_type: str | None = Form(default=None),
     government_rule_set: str | None = Form(default=None),
     planning_area: Literal[
@@ -211,10 +248,24 @@ async def create_land_from_upload(
 ) -> LandGenerationResult:
     coordinates = await _read_survey_coordinates(file)
     validation = _validate_coordinates(coordinates)
-    return await run_in_threadpool(
-        _generate_land_response,
-        validation,
-        LandGenerationRequest(
+    try:
+        parsed_constraints = (
+            json.loads(planning_constraints)
+            if planning_constraints is not None
+            else None
+        )
+    except json.JSONDecodeError as error:
+        raise HTTPException(
+            status_code=422,
+            detail="planning_constraints must contain a valid JSON object.",
+        ) from error
+    if parsed_constraints is not None and not isinstance(parsed_constraints, dict):
+        raise HTTPException(
+            status_code=422,
+            detail="planning_constraints must contain a JSON object.",
+        )
+    try:
+        generation_request = LandGenerationRequest(
             coordinates=coordinates,
             land_id=land_id,
             name=name,
@@ -227,12 +278,145 @@ async def create_land_from_upload(
             extrusion_height=extrusion_height,
             building_height=building_height,
             requested_plot_count=requested_plot_count,
+            minimum_plot_count=minimum_plot_count,
+            maximum_plot_count=maximum_plot_count,
+            min_plot_area=min_plot_area,
+            max_plot_area=max_plot_area,
+            planning_constraints=parsed_constraints,
             land_type=land_type,
             government_rule_set=government_rule_set,
             planning_area=planning_area,
-        ),
+        )
+    except ValidationError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return await run_in_threadpool(
+        _generate_land_response,
+        validation,
+        generation_request,
         http_request,
     )
+
+
+@app.post("/api/v1/lands/classify")
+def classify_land_endpoint(request: LandClassificationRequest) -> dict:
+    validation = _validate_coordinates(request.coordinates)
+    try:
+        return classify_land(
+            validation.local_coordinates,
+            relative_tolerance=request.relative_tolerance,
+            elongated_aspect_ratio=request.elongated_aspect_ratio,
+            complex_vertex_threshold=request.complex_vertex_threshold,
+            small_area_max=request.small_area_max,
+            large_area_min=request.large_area_min,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@app.post("/api/v1/lands/recommendations")
+def recommend_land_layout(request: LandGenerationRequest) -> dict:
+    if request.plot_width is None or request.plot_length is None:
+        raise HTTPException(
+            status_code=422,
+            detail="plot_width and plot_length are required for recommendations.",
+        )
+    requested_area = request.plot_width * request.plot_length
+    if request.min_plot_area is not None and requested_area < request.min_plot_area:
+        raise HTTPException(
+            status_code=422,
+            detail="Requested plot dimensions do not satisfy min_plot_area.",
+        )
+    if request.max_plot_area is not None and requested_area > request.max_plot_area:
+        raise HTTPException(
+            status_code=422,
+            detail="Requested plot dimensions exceed max_plot_area.",
+        )
+    validation = _validate_coordinates(request.coordinates)
+    constraints = (
+        request.planning_constraints.model_dump(exclude_none=True)
+        if request.planning_constraints is not None
+        else None
+    )
+    boundary = [(float(x), float(y)) for x, y in validation.local_coordinates]
+    try:
+        layout = regenerate_land_layout(
+            boundary,
+            request.plot_width,
+            request.plot_length,
+            request.road_width,
+            request.setback_distance,
+            land_id=request.land_id or "RECOMMENDATION_PREVIEW",
+            open_space_percentage=request.open_space_percentage,
+            preferred_orientation=request.preferred_orientation,
+            extrusion_height=request.extrusion_height,
+            building_height=request.building_height,
+            requested_plot_count=request.requested_plot_count,
+            land_type=request.land_type,
+            government_rule_set=request.government_rule_set,
+            planning_area=request.planning_area,
+            minimum_plot_count=request.minimum_plot_count,
+            maximum_plot_count=request.maximum_plot_count,
+            planning_constraints=constraints,
+        )
+        if not layout["plots"]:
+            raise ValueError(
+                "No plots of the requested dimensions fit the land after "
+                "road, setback, and open-space reservations."
+            )
+        document = json.loads(export_land_layout_json(boundary, layout))
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except RuntimeError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+    metrics = layout["optimization_metrics"]
+    return {
+        "classification": classify_land(validation.local_coordinates),
+        "recommendation": layout["recommendation"],
+        "validation": layout["validation"],
+        "alternatives": {
+            orientation: metrics[f"{orientation}_candidate_metrics"]
+            for orientation in ("normal", "rotated")
+        },
+        "warnings": layout["warnings"],
+        "layout": document,
+    }
+
+
+@app.post("/api/v1/planning/validate-layout")
+def validate_layout_endpoint(request: PlanningValidationRequest) -> dict:
+    constraints = (
+        request.planning_constraints.model_dump(exclude_none=True)
+        if request.planning_constraints is not None
+        else None
+    )
+    try:
+        comparison = compare_layouts(
+            request.land_boundary,
+            [request.layout],
+            constraints,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    report = comparison["alternatives"][0]
+    return report
+
+
+@app.post("/api/v1/lands/compare-layouts")
+def compare_land_layouts(request: LayoutComparisonRequest) -> dict:
+    constraints = (
+        request.planning_constraints.model_dump(exclude_none=True)
+        if request.planning_constraints is not None
+        else None
+    )
+    try:
+        return compare_layouts(
+            request.land_boundary,
+            request.layouts,
+            constraints,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
 
 
 @app.get("/api/v1/planning/rule-sets")

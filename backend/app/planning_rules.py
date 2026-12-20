@@ -8,6 +8,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from shapely.geometry import Polygon
+
 
 DEFAULT_RULE_SET = "structural"
 RULES_DIR = Path(__file__).resolve().parents[1] / "planning_rules"
@@ -15,11 +17,12 @@ REGISTRY_PATH = RULES_DIR / "registry.json"
 
 
 def _is_finite_number(value: Any) -> bool:
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and math.isfinite(float(value))
-    )
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except (OverflowError, ValueError):
+        return False
 
 
 def _registry() -> list[dict[str, Any]]:
@@ -148,93 +151,179 @@ def validate_layout_against_rules(
             )
 
     if apply_rules:
-        for key in (
-            "minimum_plot_width",
-            "maximum_plot_width",
-            "minimum_plot_length",
-            "maximum_plot_length",
-            "minimum_plot_area",
-            "maximum_plot_area",
-            "minimum_road_width",
+        numeric_rules = {
+            "minimum_plot_width": (0.0, None),
+            "maximum_plot_width": (0.0, None),
+            "minimum_plot_length": (0.0, None),
+            "maximum_plot_length": (0.0, None),
+            "minimum_plot_area": (0.0, None),
+            "maximum_plot_area": (0.0, None),
+            "minimum_road_width": (0.0, None),
+            "minimum_setback_distance": (0.0, None),
+            "minimum_open_space_percentage": (0.0, 100.0),
+            "maximum_open_space_percentage": (0.0, 100.0),
+        }
+        count_rules = {"minimum_plot_count", "maximum_plot_count"}
+        zero_allowed_rules = {
             "minimum_setback_distance",
             "minimum_open_space_percentage",
             "maximum_open_space_percentage",
-        ):
-            if key in configured and (
-                not isinstance(configured[key], (int, float))
-                or isinstance(configured[key], bool)
-                or not math.isfinite(float(configured[key]))
+        }
+        supported_rules = set(numeric_rules) | count_rules | {"allowed_land_types"}
+        unknown_rules = sorted(set(configured) - supported_rules)
+        if unknown_rules:
+            errors.append(
+                "Unsupported verified planning rule(s): " + ", ".join(unknown_rules)
+            )
+
+        valid_rules: dict[str, float] = {}
+        rule_results_by_name: dict[str, dict[str, Any]] = {}
+        for key, (minimum, maximum) in numeric_rules.items():
+            if key not in configured or configured[key] is None:
+                continue
+            value = configured[key]
+            if (
+                not _is_finite_number(value)
+                or value < minimum
+                or (value == minimum and key not in zero_allowed_rules)
+                or (maximum is not None and value > maximum)
             ):
-                errors.append(f"Rule '{key}' must be numeric.")
-            elif key in configured:
-                rule_results.append(
-                    {
-                        "rule": key,
-                        "status": "enabled",
-                        "value": configured[key],
-                    }
+                message = f"Rule '{key}' must be a finite value in its supported range."
+                errors.append(message)
+                rule_results_by_name[key] = {
+                    "rule": key,
+                    "status": "failed",
+                    "message": message,
+                }
+                continue
+            valid_rules[key] = float(value)
+            rule_results_by_name[key] = {
+                "rule": key,
+                "status": "passed",
+                "value": float(value),
+            }
+
+        valid_count_rules: dict[str, int] = {}
+        for key in count_rules:
+            if key not in configured or configured[key] is None:
+                continue
+            value = configured[key]
+            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                message = f"Rule '{key}' must be a positive integer."
+                errors.append(message)
+                rule_results_by_name[key] = {
+                    "rule": key,
+                    "status": "failed",
+                    "message": message,
+                }
+                continue
+            valid_count_rules[key] = value
+            rule_results_by_name[key] = {
+                "rule": key,
+                "status": "passed",
+                "value": value,
+            }
+
+        for minimum, maximum in (
+            ("minimum_plot_width", "maximum_plot_width"),
+            ("minimum_plot_length", "maximum_plot_length"),
+            ("minimum_plot_area", "maximum_plot_area"),
+            ("minimum_open_space_percentage", "maximum_open_space_percentage"),
+        ):
+            if (
+                minimum in valid_rules
+                and maximum in valid_rules
+                and valid_rules[minimum] > valid_rules[maximum]
+            ):
+                message = f"Rule '{minimum}' must not exceed '{maximum}'."
+                errors.append(message)
+                rule_results_by_name[minimum]["status"] = "failed"
+                rule_results_by_name[minimum]["message"] = message
+                rule_results_by_name[maximum]["status"] = "failed"
+                rule_results_by_name[maximum]["message"] = message
+        if (
+            "minimum_plot_count" in valid_count_rules
+            and "maximum_plot_count" in valid_count_rules
+            and valid_count_rules["minimum_plot_count"]
+            > valid_count_rules["maximum_plot_count"]
+        ):
+            errors.append(
+                "Rule 'minimum_plot_count' must not exceed 'maximum_plot_count'."
+            )
+            for key in ("minimum_plot_count", "maximum_plot_count"):
+                rule_results_by_name[key]["status"] = "failed"
+                rule_results_by_name[key]["message"] = (
+                    "Minimum plot count exceeds maximum plot count."
                 )
 
-        for plot in layout.get("plots", []):
-            width = plot.get("width")
-            length = plot.get("length")
-            area = plot.get("area")
-            if configured.get("minimum_plot_width") is not None and (
-                not _is_finite_number(width)
-                or width < configured["minimum_plot_width"]
-            ):
-                errors.append("A plot is narrower than the configured minimum plot width.")
-            if configured.get("maximum_plot_width") is not None and (
-                not _is_finite_number(width)
-                or width > configured["maximum_plot_width"]
-            ):
-                errors.append("A plot exceeds the configured maximum plot width.")
-            if configured.get("minimum_plot_length") is not None and (
-                not _is_finite_number(length)
-                or length < configured["minimum_plot_length"]
-            ):
-                errors.append("A plot is shorter than the configured minimum plot length.")
-            if configured.get("maximum_plot_length") is not None and (
-                not _is_finite_number(length)
-                or length > configured["maximum_plot_length"]
-            ):
-                errors.append("A plot exceeds the configured maximum plot length.")
-            if configured.get("minimum_plot_area") is not None and (
-                not _is_finite_number(area)
-                or area < configured["minimum_plot_area"]
-            ):
-                errors.append("A plot area is below the configured minimum.")
-            if configured.get("maximum_plot_area") is not None and (
-                not _is_finite_number(area)
-                or area > configured["maximum_plot_area"]
-            ):
-                errors.append("A plot area exceeds the configured maximum.")
+        plots = layout.get("plots", [])
+        if not isinstance(plots, list):
+            errors.append("Layout plots must be an array.")
+            plots = []
 
-        road_width = layout.get("road_width")
-        if configured.get("minimum_road_width") is not None and (
-            not _is_finite_number(road_width)
-            or road_width < configured["minimum_road_width"]
-        ):
-            errors.append("Road width is below the configured minimum.")
+        def check_rule(key: str, failed: bool, message: str) -> None:
+            if failed:
+                errors.append(message)
+                result = rule_results_by_name.get(key)
+                if result is not None:
+                    result["status"] = "failed"
+                    result["message"] = message
 
-        setback = layout.get("setback_distance")
-        if configured.get("minimum_setback_distance") is not None and (
-            not _is_finite_number(setback)
-            or setback < configured["minimum_setback_distance"]
-        ):
-            errors.append("Setback distance is below the configured minimum.")
+        dimension_rules = (
+            ("minimum_plot_width", "width", True, "A plot is narrower than the configured minimum plot width."),
+            ("maximum_plot_width", "width", False, "A plot exceeds the configured maximum plot width."),
+            ("minimum_plot_length", "length", True, "A plot is shorter than the configured minimum plot length."),
+            ("maximum_plot_length", "length", False, "A plot exceeds the configured maximum plot length."),
+            ("minimum_plot_area", "area", True, "A plot area is below the configured minimum."),
+            ("maximum_plot_area", "area", False, "A plot area exceeds the configured maximum."),
+        )
+        for key, metric, is_minimum, message in dimension_rules:
+            if key not in valid_rules:
+                continue
+            if not plots:
+                check_rule(key, True, f"Rule '{key}' cannot pass because the layout has no plots.")
+                continue
+            threshold = valid_rules[key]
+            for plot in plots:
+                actual = plot.get(metric) if isinstance(plot, dict) else None
+                failed = (
+                    not _is_finite_number(actual)
+                    or (actual < threshold if is_minimum else actual > threshold)
+                )
+                check_rule(key, failed, message)
 
-        open_space = layout.get("achieved_open_space_percentage")
-        if configured.get("minimum_open_space_percentage") is not None and (
-            not _is_finite_number(open_space)
-            or open_space < configured["minimum_open_space_percentage"]
-        ):
-            errors.append("Achieved open-space percentage is below the configured minimum.")
-        if configured.get("maximum_open_space_percentage") is not None and (
-            not _is_finite_number(open_space)
-            or open_space > configured["maximum_open_space_percentage"]
-        ):
-            errors.append("Achieved open-space percentage exceeds the configured maximum.")
+        plot_count = len(plots)
+        for key, threshold in valid_count_rules.items():
+            failed = (
+                plot_count < threshold
+                if key == "minimum_plot_count"
+                else plot_count > threshold
+            )
+            check_rule(
+                key,
+                failed,
+                f"Layout plot count violates configured {key}={threshold}.",
+            )
+
+        scalar_rules = (
+            ("minimum_road_width", layout.get("road_width"), True,
+             "Road width is below the configured minimum."),
+            ("minimum_setback_distance", layout.get("setback_distance"), True,
+             "Setback distance is below the configured minimum."),
+            ("minimum_open_space_percentage", layout.get("achieved_open_space_percentage"), True,
+             "Achieved open-space percentage is below the configured minimum."),
+            ("maximum_open_space_percentage", layout.get("achieved_open_space_percentage"), False,
+             "Achieved open-space percentage exceeds the configured maximum."),
+        )
+        for key, actual, is_minimum, message in scalar_rules:
+            if key not in valid_rules:
+                continue
+            threshold = valid_rules[key]
+            failed = (
+                not _is_finite_number(actual)
+                or (actual < threshold if is_minimum else actual > threshold)
+            )
+            check_rule(key, failed, message)
 
         allowed_types = configured.get("allowed_land_types")
         if "allowed_land_types" in configured:
@@ -244,15 +333,37 @@ def validate_layout_against_rules(
                 or not all(isinstance(item, str) and item for item in allowed_types)
             ):
                 errors.append("Rule 'allowed_land_types' must be a non-empty string array.")
+                rule_results_by_name["allowed_land_types"] = {
+                    "rule": "allowed_land_types",
+                    "status": "failed",
+                }
             elif land_type and land_type not in allowed_types:
-                errors.append(
+                message = (
                     f"Land type '{land_type}' is not allowed by the selected rule set."
                 )
+                errors.append(message)
+                rule_results_by_name["allowed_land_types"] = {
+                    "rule": "allowed_land_types",
+                    "status": "failed",
+                    "message": message,
+                }
             elif not land_type:
                 warnings.append(
                     "Land-use type is unspecified; allowed-land-use verification "
                     "requires authority-confirmed official zoning."
                 )
+                rule_results_by_name["allowed_land_types"] = {
+                    "rule": "allowed_land_types",
+                    "status": "unknown",
+                }
+            else:
+                rule_results_by_name["allowed_land_types"] = {
+                    "rule": "allowed_land_types",
+                    "status": "passed",
+                    "value": land_type,
+                }
+
+        rule_results.extend(rule_results_by_name.values())
 
     return {
         "rule_set": rule_document["rule_set"],
@@ -273,4 +384,266 @@ def validate_layout_against_rules(
         "errors": errors,
         "warnings": warnings,
         "rule_results": rule_results,
+    }
+
+
+_CONFIGURABLE_NUMERIC_RULES = {
+    "minimum_plot_width": (0.0, "plot width"),
+    "maximum_plot_width": (0.0, "plot width"),
+    "minimum_plot_length": (0.0, "plot length"),
+    "maximum_plot_length": (0.0, "plot length"),
+    "minimum_plot_area": (0.0, "plot area"),
+    "maximum_plot_area": (0.0, "plot area"),
+    "minimum_road_width": (0.0, "road width"),
+    "minimum_setback_distance": (0.0, "setback distance"),
+    "minimum_buildable_area": (0.0, "buildable area"),
+    "minimum_open_space_percentage": (0.0, "open-space percentage"),
+    "maximum_open_space_percentage": (0.0, "open-space percentage"),
+    "road_access_tolerance": (0.0, "road-access tolerance"),
+}
+_CONFIGURABLE_COUNT_RULES = {"minimum_plot_count", "maximum_plot_count"}
+_CONFIGURABLE_BOOLEAN_RULES = {"require_road_access", "require_connected_roads"}
+_CONFIGURABLE_ZERO_ALLOWED = {
+    "minimum_setback_distance",
+    "minimum_buildable_area",
+    "minimum_open_space_percentage",
+    "maximum_open_space_percentage",
+    "road_access_tolerance",
+}
+
+
+def validate_configurable_constraints(
+    layout: dict[str, Any],
+    constraints: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Evaluate caller-supplied structural constraints without legal defaults."""
+    if constraints is None:
+        constraints = {}
+    if not isinstance(constraints, dict):
+        raise ValueError("Planning constraints must be an object.")
+    supported = (
+        set(_CONFIGURABLE_NUMERIC_RULES)
+        | _CONFIGURABLE_COUNT_RULES
+        | _CONFIGURABLE_BOOLEAN_RULES
+    )
+    unknown = sorted(set(constraints) - supported)
+    if unknown:
+        raise ValueError(
+            "Unsupported planning constraint(s): " + ", ".join(unknown)
+        )
+
+    normalized: dict[str, float | int | bool] = {}
+    errors: list[str] = []
+    warnings: list[str] = []
+    results: list[dict[str, Any]] = []
+    suggestions: list[str] = []
+
+    for name, (minimum, _) in _CONFIGURABLE_NUMERIC_RULES.items():
+        if name not in constraints or constraints[name] is None:
+            continue
+        value = constraints[name]
+        if (
+            not _is_finite_number(value)
+            or value < minimum
+            or (name not in _CONFIGURABLE_ZERO_ALLOWED and value == 0)
+        ):
+            raise ValueError(f"Constraint '{name}' must be a finite positive number.")
+        normalized[name] = float(value)
+
+    for name in _CONFIGURABLE_COUNT_RULES:
+        if name not in constraints or constraints[name] is None:
+            continue
+        value = constraints[name]
+        if (
+            not isinstance(value, int)
+            or isinstance(value, bool)
+            or value < 1
+        ):
+            raise ValueError(f"Constraint '{name}' must be a positive integer.")
+        normalized[name] = value
+
+    for name in _CONFIGURABLE_BOOLEAN_RULES:
+        if name not in constraints or constraints[name] is None:
+            continue
+        value = constraints[name]
+        if not isinstance(value, bool):
+            raise ValueError(f"Constraint '{name}' must be a boolean.")
+        normalized[name] = value
+
+    for lower, upper in (
+        ("minimum_plot_width", "maximum_plot_width"),
+        ("minimum_plot_length", "maximum_plot_length"),
+        ("minimum_plot_area", "maximum_plot_area"),
+        ("minimum_open_space_percentage", "maximum_open_space_percentage"),
+        ("minimum_plot_count", "maximum_plot_count"),
+    ):
+        if lower in normalized and upper in normalized and normalized[lower] > normalized[upper]:
+            raise ValueError(f"Constraint '{lower}' must not exceed '{upper}'.")
+
+    plots = layout.get("plots", [])
+    if not isinstance(plots, list):
+        raise ValueError("Layout plots must be a list.")
+    plot_count = len(plots)
+    land = layout.get("land_geometry")
+    road = layout.get("road_geometry")
+    access_tolerance = float(normalized.get("road_access_tolerance", 1e-6))
+
+    def check(rule: str, failed: bool, message: str, suggestion: str) -> None:
+        results.append(
+            {
+                "rule": rule,
+                "status": "failed" if failed else "passed",
+                "message": message,
+                "suggestion": suggestion if failed else None,
+            }
+        )
+        if failed:
+            errors.append(message)
+            suggestions.append(suggestion)
+
+    for name, value in normalized.items():
+        if name in _CONFIGURABLE_BOOLEAN_RULES or name == "road_access_tolerance":
+            continue
+        metric_name = name.removeprefix("minimum_").removeprefix("maximum_")
+        if name in _CONFIGURABLE_COUNT_RULES:
+            actual = plot_count
+        elif metric_name == "road_width":
+            actual = layout.get("road_width")
+        elif metric_name == "setback_distance":
+            actual = layout.get("setback_distance")
+        elif metric_name == "buildable_area":
+            actual = layout.get("buildable_area")
+        elif metric_name == "open_space_percentage":
+            actual = layout.get("achieved_open_space_percentage")
+        else:
+            actual = None
+
+        if metric_name in {"plot_width", "plot_length", "plot_area"}:
+            accessor = metric_name.removeprefix("plot_")
+            if not plots:
+                check(
+                    name,
+                    True,
+                    f"Layout has no plots to validate against {name}.",
+                    f"Generate at least one plot satisfying {name}={value:g}.",
+                )
+            for index, plot in enumerate(plots, start=1):
+                actual = plot.get(accessor) if isinstance(plot, dict) else None
+                below = name.startswith("minimum_")
+                failed = (
+                    not _is_finite_number(actual)
+                    or (actual < value if below else actual > value)
+                )
+                check(
+                    name,
+                    failed,
+                    f"Plot {index} {accessor} violates configured {name}={value:g}.",
+                    f"Adjust plot dimensions so every plot satisfies {name}={value:g}.",
+                )
+            continue
+
+        if name in {"minimum_plot_count", "maximum_plot_count"}:
+            failed = plot_count < value if name.startswith("minimum_") else plot_count > value
+        elif name == "minimum_road_width":
+            failed = not _is_finite_number(actual) or actual < value
+        elif name == "minimum_setback_distance":
+            failed = not _is_finite_number(actual) or actual < value
+        elif name == "minimum_buildable_area":
+            failed = not _is_finite_number(actual) or actual < value
+        elif name in {
+            "minimum_open_space_percentage",
+            "maximum_open_space_percentage",
+        }:
+            failed = (
+                not _is_finite_number(actual)
+                or (
+                    actual < value
+                    if name.startswith("minimum_")
+                    else actual > value
+                )
+            )
+        else:
+            continue
+        check(
+            name,
+            failed,
+            f"Layout value for {metric_name} violates configured {name}={value}.",
+            f"Adjust the layout so {metric_name} satisfies {name}={value}.",
+        )
+
+    if normalized.get("require_road_access"):
+        if not isinstance(land, Polygon) or road is None or not hasattr(road, "is_empty"):
+            raise ValueError(
+                "Land and road geometry are required to validate road access."
+            )
+        for index, plot in enumerate(plots, start=1):
+            try:
+                plot_geometry = Polygon(plot["boundary"])
+            except (KeyError, TypeError, ValueError) as error:
+                raise ValueError(
+                    f"Plot {index} has invalid geometry for road-access validation."
+                ) from error
+            failed = (
+                road.is_empty
+                or not road.is_valid
+                or plot_geometry.distance(road) > access_tolerance
+            )
+            check(
+                "require_road_access",
+                failed,
+                f"Plot {index} does not have configured road access.",
+                f"Connect plot {index} to a road within {access_tolerance:g} metres.",
+            )
+
+    if normalized.get("require_connected_roads"):
+        if not isinstance(land, Polygon) or road is None or not hasattr(road, "is_empty"):
+            raise ValueError(
+                "Land and road geometry are required to validate road connectivity."
+            )
+        components = (
+            list(road.geoms)
+            if not road.is_empty and hasattr(road, "geoms")
+            else [road]
+        )
+        connected_components = components[:1]
+        remaining_components = components[1:]
+        while connected_components and remaining_components:
+            newly_connected = [
+                component
+                for component in remaining_components
+                if any(
+                    component.distance(connected) <= access_tolerance
+                    for connected in connected_components
+                )
+            ]
+            if not newly_connected:
+                break
+            connected_components.extend(newly_connected)
+            remaining_components = [
+                component
+                for component in remaining_components
+                if component not in newly_connected
+            ]
+        failed = (
+            road.is_empty
+            or not road.is_valid
+            or bool(remaining_components)
+            or not road.intersects(land.boundary)
+        )
+        check(
+            "require_connected_roads",
+            failed,
+            "Road network must be valid and connect to the land boundary.",
+            "Extend at least one road to the land boundary and reconnect road segments.",
+        )
+
+    if not normalized:
+        warnings.append("No caller-configured structural constraints were evaluated.")
+    return {
+        "is_valid": not errors,
+        "constraints": normalized,
+        "errors": errors,
+        "warnings": warnings,
+        "suggestions": suggestions,
+        "rule_results": results,
     }

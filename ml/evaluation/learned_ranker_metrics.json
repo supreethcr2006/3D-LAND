@@ -1,0 +1,19 @@
+{
+  "evaluation_type": "held_out_synthetic_geometry_objective_pairs",
+  "seed": 2026,
+  "synthetic_scenarios": 500,
+  "training_scenarios": 400,
+  "test_scenarios": 100,
+  "test_accuracy_against_synthetic_objective": 0.9,
+  "test_log_loss_against_synthetic_objective": 0.387511350953124,
+  "training_data": "Backend-generated normal/rotated alternatives for synthetic axis-aligned rectangular parcels; no survey data.",
+  "label_definition": "Lexicographic comparison of valid generated alternatives by plot count, plot area, lower leftover area, residual boundary fit, and layout compactness.",
+  "independent_preference_labels": false,
+  "government_compliance_claim": false,
+  "limitations": "Holdout metrics measure agreement with the synthetic geometry objective only. They are not real-world preference accuracy, planning approval, or legal compliance.",
+  "dataset_validation": {
+    "scenario_count": 500,
+    "train": 400,
+    "test": 100
+  }
+}
