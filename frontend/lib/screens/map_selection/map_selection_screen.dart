@@ -238,7 +238,11 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
     final roadController = TextEditingController(text: '4');
     final setbackController = TextEditingController(text: '1');
     final openSpaceController = TextEditingController(text: '10');
+    final plotCountController = TextEditingController();
+    final landTypeController = TextEditingController();
     var orientation = 'auto';
+    var ruleSet = 'structural';
+    var planningArea = 'unknown';
     var formError = '';
     final requirements = await showDialog<LandPlanningRequirements>(
       context: context,
@@ -266,6 +270,75 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
                   _planningField('Road width (m)', roadController),
                   _planningField('Setback distance (m)', setbackController),
                   _planningField('Open space (%)', openSpaceController),
+                  _planningField(
+                    'Requested plot count (optional)',
+                    plotCountController,
+                    keyboardType: TextInputType.number,
+                  ),
+                  _planningField('Land type (optional)', landTypeController),
+                  DropdownButtonFormField<String>(
+                    value: ruleSet,
+                    decoration: const InputDecoration(
+                      labelText: 'Government rule set',
+                    ),
+                    items: const [
+                      DropdownMenuItem(
+                        value: 'structural',
+                        child: Text('Structural checks only'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'karnataka_2025_outside_lpa',
+                        child: Text('Karnataka outside declared LPA'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'bengaluru_bda_declared_lpa',
+                        child: Text('Bengaluru / BDA declared LPA'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'other_declared_lpa',
+                        child: Text('Other declared LPA'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'india_central',
+                        child: Text('India-wide central guidance'),
+                      ),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) {
+                        setDialogState(() => ruleSet = value);
+                      }
+                    },
+                  ),
+                  DropdownButtonFormField<String>(
+                    value: planningArea,
+                    decoration: const InputDecoration(
+                      labelText: 'Planning area',
+                    ),
+                    items: const [
+                      DropdownMenuItem(value: 'unknown', child: Text('Unknown')),
+                      DropdownMenuItem(
+                        value: 'karnataka_outside_lpa',
+                        child: Text('Karnataka outside declared LPA'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'bengaluru_bda_declared_lpa',
+                        child: Text('Bengaluru / BDA declared LPA'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'other_declared_lpa',
+                        child: Text('Other declared LPA'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'india_central',
+                        child: Text('India-wide central jurisdiction'),
+                      ),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) {
+                        setDialogState(() => planningArea = value);
+                      }
+                    },
+                  ),
                   DropdownButtonFormField<String>(
                     value: orientation,
                     decoration: const InputDecoration(labelText: 'Orientation'),
@@ -293,7 +366,7 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
                     ),
                   const SizedBox(height: 12),
                   const Text(
-                    'Area and perimeter shown above are map estimates. Final measurements come from the backend.',
+                    'Area and perimeter shown above are map estimates. Rule sets without verified source documents are not enforced as legal requirements.',
                     style: TextStyle(color: Colors.white60, fontSize: 11),
                   ),
                 ],
@@ -331,6 +404,15 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
                     });
                     return;
                   }
+                  final requestedPlotCount =
+                      int.tryParse(plotCountController.text.trim());
+                  if (plotCountController.text.trim().isNotEmpty &&
+                      (requestedPlotCount == null || requestedPlotCount < 1)) {
+                    setDialogState(() {
+                      formError = 'Requested plot count must be a positive whole number.';
+                    });
+                    return;
+                  }
                   Navigator.pop(
                     dialogContext,
                     LandPlanningRequirements(
@@ -340,6 +422,10 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
                       setbackDistance: values[3]!,
                       openSpacePercentage: values[4]!,
                       preferredOrientation: orientation,
+                      requestedPlotCount: requestedPlotCount,
+                      landType: landTypeController.text.trim(),
+                      governmentRuleSet: ruleSet,
+                      planningArea: planningArea,
                     ),
                   );
                 },
@@ -355,6 +441,8 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
     roadController.dispose();
     setbackController.dispose();
     openSpaceController.dispose();
+    plotCountController.dispose();
+    landTypeController.dispose();
     if (requirements == null || !mounted) return;
 
     final coordinates = _boundaryPoints
@@ -390,12 +478,18 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
     }
   }
 
-  Widget _planningField(String label, TextEditingController controller) {
+  Widget _planningField(
+    String label,
+    TextEditingController controller, {
+    TextInputType? keyboardType,
+  }) {
     return Padding(
       padding: const EdgeInsets.only(top: 8),
       child: TextField(
         controller: controller,
-        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+        keyboardType:
+            keyboardType ??
+            const TextInputType.numberWithOptions(decimal: true),
         decoration: InputDecoration(labelText: label, isDense: true),
       ),
     );

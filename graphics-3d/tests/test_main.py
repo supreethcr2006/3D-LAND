@@ -53,6 +53,8 @@ def test_generate_land_model_accepts_explicit_paths(tmp_path: Path) -> None:
 
     assert generated_path == output_path
     assert_valid_glb(output_path)
+    mesh = trimesh.load(output_path, force="mesh")
+    assert mesh.bounds.tolist() == [[0.0, 0.0, 0.0], [20.0, 10.0, 0.5]]
 
 
 def test_command_line_accepts_explicit_paths(tmp_path: Path) -> None:

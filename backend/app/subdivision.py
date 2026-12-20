@@ -1,11 +1,20 @@
 
 import json
+from collections.abc import Sequence
 from math import isfinite
 from shapely.geometry import Polygon, box, mapping
 from shapely.ops import unary_union
 
+from landgen_ml.recommendation import (
+    recommend_orientation,
+)
+from app.planning_rules import validate_layout_against_rules
+from shapely.strtree import STRtree
 
-def _validated_land(boundary: list[tuple[float, float]]) -> Polygon:
+
+def _validated_land(
+    boundary: Sequence[tuple[float | int, float | int]],
+) -> Polygon:
     try:
         points = list(boundary)
     except TypeError as error:
@@ -242,19 +251,21 @@ def validate_subdivision(
     Checks containment, dimensions, unique IDs and overlaps.
     """
 
-    if not isfinite(expected_width) or not isfinite(expected_length):
-        raise ValueError("Expected dimensions must be finite.")
-
-    if expected_width <= 0 or expected_length <= 0:
-        raise ValueError("Expected dimensions must be greater than zero.")
+    expected_width, expected_length = _validated_dimensions(
+        expected_width, expected_length
+    )
 
     land = _validated_land(boundary)
 
     plot_polygons = []
-    plot_ids = []
+    plot_ids = set()
     errors = []
 
     for plot_data in plots:
+        if not isinstance(plot_data, dict):
+            errors.append("A plot must be an object.")
+            continue
+
         plot_id = plot_data.get("plot_id")
 
         if not plot_id:
@@ -265,26 +276,73 @@ def validate_subdivision(
             errors.append(f"Duplicate plot ID: {plot_id}")
             continue
 
-        plot_ids.append(plot_id)
+        plot_ids.add(plot_id)
 
         try:
-            plot = Polygon(plot_data["boundary"])
-        except (KeyError, TypeError, ValueError):
+            plot = _validated_land(plot_data["boundary"])
+        except (KeyError, TypeError, ValueError, OverflowError):
             errors.append(f"{plot_id}: Invalid boundary data.")
-            continue
-
-        if plot.is_empty or not plot.is_valid or plot.area <= 0:
-            errors.append(f"{plot_id}: Invalid plot geometry.")
             continue
 
         if not land.covers(plot):
             errors.append(f"{plot_id}: Plot extends outside the land.")
 
-        if abs(plot_data.get("width", 0) - expected_width) > 1e-6:
-            errors.append(f"{plot_id}: Incorrect width.")
+        min_x, min_y, max_x, max_y = plot.bounds
+        try:
+            width = float(plot_data["width"])
+            if not isfinite(width):
+                raise ValueError
+        except (KeyError, TypeError, ValueError, OverflowError):
+            errors.append(f"{plot_id}: Missing or invalid width.")
+        else:
+            if (
+                abs(width - expected_width) > 1e-6
+                or abs(max_x - min_x - width) > 1e-6
+                or abs(plot.area - expected_width * expected_length) > 1e-6
+            ):
+                errors.append(f"{plot_id}: Incorrect width.")
 
-        if abs(plot_data.get("length", 0) - expected_length) > 1e-6:
-            errors.append(f"{plot_id}: Incorrect length.")
+        try:
+            length = float(plot_data["length"])
+            if not isfinite(length):
+                raise ValueError
+        except (KeyError, TypeError, ValueError, OverflowError):
+            errors.append(f"{plot_id}: Missing or invalid length.")
+        else:
+            if abs(length - expected_length) > 1e-6 or abs(
+                max_y - min_y - length
+            ) > 1e-6:
+                errors.append(f"{plot_id}: Incorrect length.")
+
+        try:
+            reported_area = float(plot_data["area"])
+            if not isfinite(reported_area):
+                raise ValueError
+        except (KeyError, TypeError, ValueError, OverflowError):
+            errors.append(f"{plot_id}: Missing or invalid reported area.")
+        else:
+            if abs(reported_area - plot.area) > 1e-6:
+                errors.append(f"{plot_id}: Incorrect reported area.")
+
+        try:
+            reported_perimeter = float(plot_data["perimeter"])
+            if not isfinite(reported_perimeter):
+                raise ValueError
+        except (KeyError, TypeError, ValueError, OverflowError):
+            errors.append(f"{plot_id}: Missing or invalid reported perimeter.")
+        else:
+            if abs(reported_perimeter - plot.length) > 1e-6:
+                errors.append(f"{plot_id}: Incorrect reported perimeter.")
+
+        if (
+            abs(plot.area - expected_width * expected_length) > 1e-6
+            or abs(
+                plot.length - 2 * (expected_width + expected_length)
+            ) > 1e-6
+        ):
+            errors.append(
+                f"{plot_id}: Plot geometry does not match the expected dimensions."
+            )
 
         plot_polygons.append((plot_id, plot))
 
@@ -439,13 +497,17 @@ def plan_roads_and_setbacks(
 
 
 def subdivide_land_with_roads_and_setbacks(
-    boundary: list[tuple[float, float]],
+    boundary: Sequence[tuple[float | int, float | int]],
     plot_width: float,
     plot_length: float,
     road_width: float,
     setback_distance: float,
     open_space_percentage: float = 0.0,
     preferred_orientation: str = "auto",
+    requested_plot_count: int | None = None,
+    land_type: str | None = None,
+    government_rule_set: str | None = None,
+    planning_area: str | None = None,
 ) -> dict:
     """Generate non-overlapping rectangular plots in the available land."""
     plot_width, plot_length = _validated_dimensions(plot_width, plot_length)
@@ -466,18 +528,23 @@ def subdivide_land_with_roads_and_setbacks(
     if open_space_percentage > 0 and not available_geometry.is_empty:
         target_park_area = available_geometry.area * open_space_percentage / 100.0
         min_x, min_y, max_x, max_y = available_geometry.bounds
-        height = max_y - min_y
-        if height > 0:
-            reserve_width = min(max_x - min_x, target_park_area / height)
-            park_candidate = box(
-                min_x,
-                min_y,
-                min_x + reserve_width,
-                max_y,
+        if open_space_percentage == 100:
+            park_geometry = available_geometry
+        else:
+            low_x, high_x = min_x, max_x
+            for _ in range(64):
+                mid_x = (low_x + high_x) / 2
+                park_candidate = box(
+                    min_x, min_y, mid_x, max_y
+                ).intersection(available_geometry)
+                if park_candidate.area < target_park_area:
+                    low_x = mid_x
+                else:
+                    high_x = mid_x
+            park_geometry = box(
+                min_x, min_y, high_x, max_y
             ).intersection(available_geometry)
-            if not park_candidate.is_empty:
-                park_geometry = park_candidate
-                park_area = float(park_candidate.area)
+        park_area = float(park_geometry.area)
 
         available = available_geometry.difference(park_geometry)
     else:
@@ -522,22 +589,129 @@ def subdivide_land_with_roads_and_setbacks(
 
     normal_plots = generate_plots(plot_width, plot_length)
     rotated_plots = generate_plots(plot_length, plot_width)
-    if preferred_orientation == "normal":
-        selected_plots = normal_plots
-        orientation = "normal"
-        selected_width, selected_length = plot_width, plot_length
-    elif preferred_orientation == "rotated":
-        selected_plots = rotated_plots
-        orientation = "rotated"
-        selected_width, selected_length = plot_length, plot_width
-    elif len(rotated_plots) > len(normal_plots):
-        selected_plots = rotated_plots
-        orientation = "rotated"
-        selected_width, selected_length = plot_length, plot_width
+    generated_plot_counts = {
+        "normal": len(normal_plots),
+        "rotated": len(rotated_plots),
+    }
+    if requested_plot_count is not None:
+        if requested_plot_count < 1:
+            raise ValueError("requested_plot_count must be at least 1.")
+        normal_plots = normal_plots[:requested_plot_count]
+        rotated_plots = rotated_plots[:requested_plot_count]
+    setback_only = land.difference(land.buffer(-setback_distance)).difference(
+        layout["road_geometry"]
+    )
+
+    def candidate_metrics(candidate_plots, width, length):
+        candidate_data = [plot for _, plot in candidate_plots]
+        validation = _validate_layout_geometry(
+            land,
+            candidate_data,
+            width,
+            length,
+            available,
+            layout["road_geometry"],
+            setback_only,
+            park_geometry,
+        )
+        total_plot_area = validation["total_plot_area"]
+        unused_area = max(0.0, float(available.area) - total_plot_area)
+        utilization = (
+            total_plot_area / float(available.area) * 100
+            if available.area
+            else 0.0
+        )
+        occupied_geometry = (
+            unary_union([geometry for geometry, _ in candidate_plots])
+            if candidate_plots
+            else Polygon()
+        )
+        residual_geometry = available.difference(occupied_geometry)
+        residual_parts = (
+            list(residual_geometry.geoms)
+            if hasattr(residual_geometry, "geoms")
+            else [residual_geometry]
+        )
+        residual_areas = [
+            float(part.area) for part in residual_parts if part.area > 1e-8
+        ]
+        boundary_fit = (
+            max(residual_areas) / sum(residual_areas)
+            if residual_areas
+            else 1.0 if candidate_plots else 0.0
+        )
+        layout_compactness = (
+            float(occupied_geometry.area / occupied_geometry.convex_hull.area)
+            if candidate_plots and occupied_geometry.convex_hull.area
+            else 0.0
+        )
+        achieved_open_space = (
+            float(park_geometry.area / available_geometry.area * 100)
+            if available_geometry.area
+            else 0.0
+        )
+        rule_validation = validate_layout_against_rules(
+            {
+                "plots": candidate_data,
+                "road_width": road_width,
+                "setback_distance": setback_distance,
+                "achieved_open_space_percentage": achieved_open_space,
+            },
+            government_rule_set,
+            land_type,
+            planning_area,
+        )
+        errors = [*validation["errors"], *rule_validation["errors"]]
+        return {
+            "total_plots": len(candidate_data),
+            "total_plot_area": total_plot_area,
+            "unused_area": unused_area,
+            "buildable_utilization_percentage": float(utilization),
+            "land_area": float(land.area),
+            "available_area": float(available.area),
+            "road_area": float(layout["road_area"]),
+            "achieved_open_space_percentage": achieved_open_space,
+            "requested_open_space_percentage": float(open_space_percentage),
+            "requested_plot_count": requested_plot_count,
+            "plot_width": float(width),
+            "plot_length": float(length),
+            "requested_plot_width": float(plot_width),
+            "requested_plot_length": float(plot_length),
+            "boundary_fit": float(boundary_fit),
+            "layout_compactness": float(layout_compactness),
+            "is_valid": not errors,
+            "errors": errors,
+            "government_rule_validation": rule_validation,
+        }
+
+    normal_metrics = candidate_metrics(normal_plots, plot_width, plot_length)
+    rotated_metrics = candidate_metrics(rotated_plots, plot_length, plot_width)
+    candidates = {
+        "normal": (normal_plots, plot_width, plot_length, normal_metrics),
+        "rotated": (rotated_plots, plot_length, plot_width, rotated_metrics),
+    }
+
+    ml_recommendation = None
+    if preferred_orientation == "auto":
+        candidate_metrics_by_orientation = {
+            name: candidates[name][3]
+            for name in ("normal", "rotated")
+        }
+        ml_recommendation = recommend_orientation(
+            candidate_metrics_by_orientation,
+        )
+        orientation = ml_recommendation["predicted_orientation"]
     else:
-        selected_plots = normal_plots
-        orientation = "normal"
-        selected_width, selected_length = plot_width, plot_length
+        orientation = preferred_orientation
+
+    selected_plots, selected_width, selected_length, selected_metrics = (
+        candidates[orientation]
+    )
+    if not selected_metrics["is_valid"]:
+        raise ValueError(
+            f"The {orientation} plot layout is invalid: "
+            + "; ".join(selected_metrics["errors"])
+        )
 
     plot_geometries = [geometry for geometry, _ in selected_plots]
     plots = [plot for _, plot in selected_plots]
@@ -546,11 +720,30 @@ def subdivide_land_with_roads_and_setbacks(
     )
     normal_area = float(sum(geometry.area for geometry, _ in normal_plots))
     rotated_area = float(sum(geometry.area for geometry, _ in rotated_plots))
-    setback_only = land.difference(land.buffer(-setback_distance)).difference(
-        layout["road_geometry"]
-    )
     total_plot_area = float(sum(plot.area for plot in plot_geometries))
     unused_area = float(available.area - occupied_area)
+    achieved_open_space_percentage = (
+        park_area / float(available_geometry.area) * 100
+        if available_geometry.area
+        else 0.0
+    )
+    warnings = []
+    if not plots:
+        warnings.append(
+            "No plots of the requested dimensions fit the land after road, "
+            "setback, and common-area reservations."
+        )
+    if achieved_open_space_percentage + 1e-6 < open_space_percentage:
+        warnings.append(
+            f"Requested {open_space_percentage:g}% open space, but only "
+            f"{achieved_open_space_percentage:g}% could be reserved."
+        )
+    if generated_plot_counts[orientation] > len(plots):
+        warnings.append(
+            f"Requested {requested_plot_count} plots; generated layout "
+            f"was limited to the first {requested_plot_count} of "
+            f"{generated_plot_counts[orientation]} available complete plots."
+        )
 
     return {
         "land_area": float(land.area),
@@ -559,6 +752,10 @@ def subdivide_land_with_roads_and_setbacks(
         "setback_distance": float(setback_distance),
         "setback_only_area": float(setback_only.area),
         "open_space_percentage": float(open_space_percentage),
+        "requested_open_space_percentage": float(open_space_percentage),
+        "achieved_open_space_percentage": float(achieved_open_space_percentage),
+        "open_space_base_area": float(available_geometry.area),
+        "warnings": warnings,
         "park_area": park_area,
         "park_geometry": park_geometry,
         "setback_buildable_area": layout["buildable_area"],
@@ -588,6 +785,22 @@ def subdivide_land_with_roads_and_setbacks(
             "rotated_plot_area": rotated_area,
             "normal_unused_buildable_area": float(available.area - normal_area),
             "rotated_unused_buildable_area": float(available.area - rotated_area),
+            "normal_buildable_utilization_percentage": normal_metrics[
+                "buildable_utilization_percentage"
+            ],
+            "rotated_buildable_utilization_percentage": rotated_metrics[
+                "buildable_utilization_percentage"
+            ],
+            "normal_layout_valid": normal_metrics["is_valid"],
+            "rotated_layout_valid": rotated_metrics["is_valid"],
+            "normal_validation_errors": normal_metrics["errors"],
+            "rotated_validation_errors": rotated_metrics["errors"],
+            "normal_government_rule_validation": normal_metrics[
+                "government_rule_validation"
+            ],
+            "rotated_government_rule_validation": rotated_metrics[
+                "government_rule_validation"
+            ],
             "normal_land_utilization_percentage": (
                 float(normal_area / land.area * 100) if land.area else 0.0
             ),
@@ -598,12 +811,19 @@ def subdivide_land_with_roads_and_setbacks(
             "selected_plot_count": len(plots),
             "selected_total_plot_area": total_plot_area,
             "selected_unused_area": unused_area,
+            "selected_buildable_utilization_percentage": (
+                selected_metrics["buildable_utilization_percentage"]
+            ),
             "selected_utilization_percentage": (
                 float(total_plot_area / land.area * 100) if land.area else 0.0
             ),
-            "selected_layout_valid": True,
-            "selection_scope": "normal_or_90_degree_rotation",
+            "selected_layout_valid": selected_metrics["is_valid"],
+            "selection_scope": (
+                "independently_validated_candidates_ranked_by_multi_objective_utility,"
+                "legacy_baseline_breaks_ties"
+            ),
         },
+        "ml_recommendation": ml_recommendation,
         "plots": plots,
         "road_geometry": layout["road_geometry"],
         "available_geometry": available,
@@ -621,6 +841,110 @@ def _validated_dimensions(width: float, length: float) -> tuple[float, float]:
     if width <= 0 or length <= 0:
         raise ValueError("Plot dimensions must be greater than zero.")
     return width, length
+
+
+def _validate_layout_geometry(
+    land: Polygon,
+    plots: list[dict],
+    expected_width: float,
+    expected_length: float,
+    available: Polygon,
+    road: Polygon,
+    setback: Polygon,
+    common_area: Polygon,
+) -> dict:
+    """Validate generated plot geometry against all reserved land areas."""
+    expected_width, expected_length = _validated_dimensions(
+        expected_width, expected_length
+    )
+    errors = []
+    seen_ids = set()
+    polygons = []
+    total_plot_area = 0.0
+    tolerance = 1e-8
+
+    for plot_data in plots:
+        if not isinstance(plot_data, dict):
+            errors.append("A plot must be an object.")
+            continue
+
+        plot_id = plot_data.get("plot_id")
+        if not plot_id:
+            errors.append("A plot is missing its ID.")
+            continue
+        if plot_id in seen_ids:
+            errors.append(f"Duplicate plot ID: {plot_id}")
+            continue
+        seen_ids.add(plot_id)
+
+        try:
+            plot = _validated_land(plot_data["boundary"])
+            width = float(plot_data["width"])
+            length = float(plot_data["length"])
+            reported_area = float(plot_data["area"])
+            reported_perimeter = float(plot_data["perimeter"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            errors.append(f"{plot_id}: Missing or invalid dimensions or boundary.")
+            continue
+
+        if not all(
+            isfinite(value)
+            for value in (width, length, reported_area, reported_perimeter)
+        ):
+            errors.append(f"{plot_id}: Dimensions and measurements must be finite.")
+            continue
+        if plot.is_empty or not plot.is_valid or plot.area <= 0:
+            errors.append(f"{plot_id}: Invalid plot geometry.")
+            continue
+        if not land.covers(plot):
+            errors.append(f"{plot_id}: Plot extends outside the land boundary.")
+        if not available.covers(plot):
+            errors.append(f"{plot_id}: Plot extends outside available plot land.")
+        if plot.intersection(road).area > tolerance:
+            errors.append(f"{plot_id}: Plot overlaps the road.")
+        if plot.intersection(setback).area > tolerance:
+            errors.append(f"{plot_id}: Plot overlaps the setback.")
+        if plot.intersection(common_area).area > tolerance:
+            errors.append(f"{plot_id}: Plot overlaps a common area.")
+
+        bounds = plot.bounds
+        if (
+            abs(width - expected_width) > tolerance
+            or abs(length - expected_length) > tolerance
+            or abs((bounds[2] - bounds[0]) - width) > tolerance
+            or abs((bounds[3] - bounds[1]) - length) > tolerance
+            or abs(plot.area - expected_width * expected_length) > tolerance
+            or abs(plot.length - 2 * (expected_width + expected_length))
+            > tolerance
+        ):
+            errors.append(f"{plot_id}: Incorrect reported dimensions.")
+        if abs(plot.area - reported_area) > tolerance:
+            errors.append(f"{plot_id}: Incorrect reported area.")
+        if abs(plot.length - reported_perimeter) > tolerance:
+            errors.append(f"{plot_id}: Incorrect reported perimeter.")
+
+        total_plot_area += float(plot.area)
+        polygons.append((plot_id, plot))
+
+    if polygons:
+        tree = STRtree([polygon for _, polygon in polygons])
+        for index, (first_id, first) in enumerate(polygons):
+            for match in tree.query(first):
+                second_index = int(match)
+                if second_index <= index:
+                    continue
+                second_id, second = polygons[second_index]
+                if first.intersection(second).area > tolerance:
+                    errors.append(f"{first_id} overlaps {second_id}.")
+
+    if total_plot_area > land.area + tolerance:
+        errors.append("Total plot area exceeds land area.")
+
+    return {
+        "errors": errors,
+        "total_plot_area": total_plot_area,
+        "total_plots_checked": len(polygons),
+    }
 
 
 def _geometry_to_json(geometry) -> dict:
@@ -656,6 +980,10 @@ def regenerate_land_layout(
     preferred_orientation: str = "auto",
     extrusion_height: float = 0.5,
     building_height: float | None = None,
+    requested_plot_count: int | None = None,
+    land_type: str | None = None,
+    government_rule_set: str | None = None,
+    planning_area: str | None = None,
 ) -> dict:
     """Regenerate and validate a complete layout from the original boundary."""
     plot_width, plot_length = _validated_dimensions(plot_width, plot_length)
@@ -674,63 +1002,218 @@ def regenerate_land_layout(
         setback_distance,
         open_space_percentage,
         preferred_orientation,
+        requested_plot_count=requested_plot_count,
+        land_type=land_type,
+        government_rule_set=government_rule_set,
+        planning_area=planning_area,
     )
 
-    validation_errors = []
-    seen_ids = set()
-    polygons = []
+    if requested_plot_count is not None:
+        if requested_plot_count < 1:
+            raise ValueError("requested_plot_count must be at least 1.")
+        generated_count = len(layout["plots"])
+        if generated_count > requested_plot_count:
+            layout["plots"] = layout["plots"][:requested_plot_count]
+            layout["warnings"].append(
+                f"Requested {requested_plot_count} plots; generated layout "
+                f"was limited to the first {requested_plot_count} of "
+                f"{generated_count} available complete plots."
+            )
+        elif generated_count < requested_plot_count:
+            layout["warnings"].append(
+                f"Requested {requested_plot_count} plots, but only "
+                f"{generated_count} complete plots fit the available land."
+            )
+        truncated_geometries = [
+            Polygon(plot["boundary"]) for plot in layout["plots"]
+        ]
+        truncated_area = (
+            float(unary_union(truncated_geometries).area)
+            if truncated_geometries
+            else 0.0
+        )
+        layout["total_plots"] = len(layout["plots"])
+        layout["total_plot_area"] = truncated_area
+        layout["unused_area"] = float(layout["available_geometry"].area - truncated_area)
+        layout["remaining_area"] = layout["unused_area"]
+        layout["buildable_utilization_percentage"] = (
+            truncated_area / layout["available_geometry"].area * 100
+            if layout["available_geometry"].area
+            else 0.0
+        )
+        layout["utilization_percentage"] = (
+            truncated_area / layout["land_area"] * 100
+            if layout["land_area"]
+            else 0.0
+        )
+
     available = layout["available_geometry"]
     road = layout["road_geometry"]
+    setback_only = land.difference(land.buffer(-layout["setback_distance"])).difference(
+        road
+    )
+    common_area = layout["park_geometry"]
+    validation = _validate_layout_geometry(
+        land,
+        layout["plots"],
+        layout["plot_width"],
+        layout["plot_length"],
+        available,
+        road,
+        setback_only,
+        common_area,
+    )
+    validation_errors = validation["errors"]
 
-    for plot_data in layout["plots"]:
-        plot_id = plot_data["plot_id"]
-        if plot_id in seen_ids:
-            validation_errors.append(f"Duplicate plot ID: {plot_id}")
-        seen_ids.add(plot_id)
-        plot = Polygon(plot_data["boundary"])
-        if plot.is_empty or not plot.is_valid or plot.area <= 0:
-            validation_errors.append(f"{plot_id}: Invalid plot geometry.")
-            continue
-        if not available.covers(plot):
+    if not road.is_valid or not land.buffer(1e-8).covers(road):
+        validation_errors.append("Road geometry is invalid or outside the land boundary.")
+    if not setback_only.is_valid or (
+        not setback_only.is_empty
+        and not land.buffer(1e-8).covers(setback_only)
+    ):
+        validation_errors.append(
+            "Setback geometry is invalid or outside the land boundary."
+        )
+    if not common_area.is_empty:
+        if not common_area.is_valid or not land.buffer(1e-8).covers(common_area):
             validation_errors.append(
-                f"{plot_id}: Plot extends outside the available geometry."
+                "Common-area geometry is invalid or outside the land boundary."
             )
-        if plot.intersection(road).area > 1e-8:
-            validation_errors.append(f"{plot_id}: Plot overlaps the road.")
-        if abs(plot.area - plot_data["area"]) > 1e-8:
-            validation_errors.append(f"{plot_id}: Incorrect reported area.")
-        if abs(plot.length - plot_data["perimeter"]) > 1e-8:
-            validation_errors.append(f"{plot_id}: Incorrect reported perimeter.")
-        bounds = plot.bounds
-        if (
-            abs((bounds[2] - bounds[0]) - plot_data["width"]) > 1e-8
-            or abs((bounds[3] - bounds[1]) - plot_data["length"]) > 1e-8
-        ):
-            validation_errors.append(f"{plot_id}: Incorrect reported dimensions.")
-        polygons.append((plot_id, plot))
-
-    for index, (first_id, first) in enumerate(polygons):
-        for second_id, second in polygons[index + 1 :]:
-            if first.intersection(second).area > 1e-8:
-                validation_errors.append(f"{first_id} overlaps {second_id}.")
+    if common_area.intersection(road).area > 1e-8:
+        validation_errors.append("Common area overlaps the road.")
+    if common_area.intersection(setback_only).area > 1e-8:
+        validation_errors.append("Common area overlaps the setback.")
+    if abs(layout["road_area"] - road.area) > 1e-8:
+        validation_errors.append("Reported road area does not match its geometry.")
+    if abs(layout["setback_only_area"] - setback_only.area) > 1e-8:
+        validation_errors.append(
+            "Reported setback area does not match its geometry."
+        )
+    if abs(layout["park_area"] - common_area.area) > 1e-8:
+        validation_errors.append(
+            "Reported common-area size does not match its geometry."
+        )
+    open_space_base = land.buffer(-layout["setback_distance"]).difference(road)
+    if not open_space_base.is_valid or (
+        not common_area.is_empty
+        and not open_space_base.buffer(1e-8).covers(common_area)
+    ):
+        validation_errors.append(
+            "Common-area geometry is outside the available land."
+        )
+    if abs(
+        layout["open_space_base_area"] - open_space_base.area
+    ) > 1e-8:
+        validation_errors.append(
+            "Reported open-space base area does not match its geometry."
+        )
+    actual_open_space_percentage = (
+        common_area.area / open_space_base.area * 100
+        if open_space_base.area
+        else 0.0
+    )
+    if abs(
+        layout["achieved_open_space_percentage"]
+        - actual_open_space_percentage
+    ) > 1e-8:
+        validation_errors.append(
+            "Reported achieved open-space percentage does not match its geometry."
+        )
 
     if abs(layout["land_area"] - land.area) > 1e-8:
         validation_errors.append("Reported land area does not match the boundary.")
+    if abs(layout["total_plot_area"] - validation["total_plot_area"]) > 1e-8:
+        validation_errors.append(
+            "Reported total plot area does not match the plot geometries."
+        )
+    if abs(
+        layout["unused_area"]
+        - (layout["buildable_area"] - validation["total_plot_area"])
+    ) > 1e-8:
+        validation_errors.append(
+            "Reported unused area does not match the available plot area."
+        )
+    if abs(
+        road.area
+        + setback_only.area
+        + common_area.area
+        + layout["buildable_area"]
+        - land.area
+    ) > 1e-6:
+        validation_errors.append(
+            "Road, setback, common-area, and buildable areas do not account "
+            "for the land area."
+        )
+
+    rule_validation = validate_layout_against_rules(
+        layout,
+        government_rule_set,
+        land_type,
+        planning_area,
+    )
+    validation_errors.extend(rule_validation["errors"])
 
     layout["land_id"] = land_id
     layout["extrusion_height"] = float(extrusion_height)
     layout["building_height"] = (
         float(building_height) if building_height is not None else None
     )
+    layout["requested_plot_count"] = requested_plot_count
+    layout["land_type"] = land_type
+    layout["government_rule_set"] = rule_validation["rule_set"]
+    layout["planning_area"] = planning_area
+    layout["government_rule_validation"] = rule_validation
+    layout["optimization_metrics"]["selected_plot_count"] = len(layout["plots"])
+    layout["optimization_metrics"]["selected_total_plot_area"] = layout[
+        "total_plot_area"
+    ]
+    layout["optimization_metrics"]["selected_unused_area"] = layout["unused_area"]
+    layout["optimization_metrics"]["selected_buildable_utilization_percentage"] = (
+        layout["buildable_utilization_percentage"]
+    )
+    selected_validation = layout["optimization_metrics"][
+        f"{layout['orientation']}_validation_errors"
+    ]
+    if preferred_orientation == "auto":
+        ml_recommendation = layout.get("ml_recommendation") or {}
+        reason = (
+            f"Selected {layout['orientation']} orientation using "
+            f"{ml_recommendation.get('method', 'baseline ranking')} with "
+            "buildable utilization among the ranked features, "
+            "after independent geometry and applicable-rule validation."
+        )
+    else:
+        reason = (
+            f"Used the requested {layout['orientation']} orientation; "
+            "the generated geometry passed containment, overlap, road, setback, "
+            "and common-area validation."
+        )
     layout["recommendation"] = {
         "method": "rule_based",
         "orientation": layout["orientation"],
-        "score": float(layout["utilization_percentage"]),
-        "reason": "Selected the orientation with the higher plot count and valid geometry.",
+        "score": float(
+            layout["optimization_metrics"][
+                "selected_buildable_utilization_percentage"
+            ]
+        ),
+        "reason": reason,
+        "criteria": [
+            "valid plot, road, setback, and common-area geometry",
+            "plotable-area utilization after road, setback, and common-area reservations",
+            "number and total area of plots",
+            "remaining unused plot area",
+        ],
+        "open_space_requested_percentage": layout[
+            "requested_open_space_percentage"
+        ],
+        "open_space_achieved_percentage": layout[
+            "achieved_open_space_percentage"
+        ],
+        "selected_validation_errors": selected_validation,
     }
     layout["validation"] = {
         "is_valid": not validation_errors,
-        "total_plots_checked": len(polygons),
+        "total_plots_checked": validation["total_plots_checked"],
         "errors": validation_errors,
     }
     if validation_errors:
@@ -786,6 +1269,13 @@ def export_land_layout_json(
             }
         ] if layout["park_area"] > 0 else [],
         "total_common_area": float(layout["park_area"]),
+        "requested_open_space_percentage": float(
+            layout["requested_open_space_percentage"]
+        ),
+        "achieved_open_space_percentage": float(
+            layout["achieved_open_space_percentage"]
+        ),
+        "open_space_base_area": float(layout["open_space_base_area"]),
         "buildable_area": float(available.area),
         "buildable_geometry": _geometry_to_json(available),
         "extrusion_height": float(layout["extrusion_height"]),
@@ -811,9 +1301,16 @@ def export_land_layout_json(
             layout["buildable_utilization_percentage"]
         ),
         "selected_orientation": layout["orientation"],
+        "requested_plot_count": layout["requested_plot_count"],
+        "land_type": layout["land_type"],
+        "government_rule_set": layout["government_rule_set"],
+        "planning_area": layout["planning_area"],
+        "government_rule_validation": layout["government_rule_validation"],
+        "ml_recommendation": layout["ml_recommendation"],
         "optimization_metrics": layout["optimization_metrics"],
         "recommendation": layout["recommendation"],
         "validation": layout["validation"],
+        "warnings": layout["warnings"],
         "area_accounting": (
             "land_area = road_area + setback_only_area + total_common_area + buildable_area; "
             "buildable_area = total_plot_area + unused_area"

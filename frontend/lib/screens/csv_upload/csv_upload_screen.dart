@@ -34,7 +34,11 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
   final _roadWidthController = TextEditingController(text: '4');
   final _setbackController = TextEditingController(text: '1');
   final _openSpaceController = TextEditingController(text: '10');
+  final _plotCountController = TextEditingController();
+  final _landTypeController = TextEditingController();
   String _orientation = 'auto';
+  String _ruleSet = 'structural';
+  String _planningArea = 'unknown';
 
   @override
   void dispose() {
@@ -44,6 +48,8 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
     _roadWidthController.dispose();
     _setbackController.dispose();
     _openSpaceController.dispose();
+    _plotCountController.dispose();
+    _landTypeController.dispose();
     super.dispose();
   }
 
@@ -215,6 +221,15 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
       });
       return;
     }
+    final requestedPlotCount = int.tryParse(_plotCountController.text.trim());
+    if (_plotCountController.text.trim().isNotEmpty &&
+        (requestedPlotCount == null || requestedPlotCount < 1)) {
+      setState(
+        () => generationError =
+            'Requested plot count must be a positive whole number.',
+      );
+      return;
+    }
     final requirements = LandPlanningRequirements(
       plotWidth: requirementsValues[0]!,
       plotLength: requirementsValues[1]!,
@@ -222,6 +237,10 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
       setbackDistance: requirementsValues[3]!,
       openSpacePercentage: requirementsValues[4]!,
       preferredOrientation: _orientation,
+      requestedPlotCount: requestedPlotCount,
+      landType: _landTypeController.text.trim(),
+      governmentRuleSet: _ruleSet,
+      planningArea: _planningArea,
     );
     final csv = StringBuffer('longitude,latitude\n');
     for (final coordinate in boundaryCoordinates) {
@@ -270,11 +289,17 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
         .showSnackBar(SnackBar(content: Text(message)));
   }
 
-  Widget _planningField(String label, TextEditingController controller) {
+  Widget _planningField(
+    String label,
+    TextEditingController controller, {
+    TextInputType? keyboardType,
+  }) {
     return TextField(
       controller: controller,
       enabled: !isGenerating,
-      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      keyboardType:
+          keyboardType ??
+          const TextInputType.numberWithOptions(decimal: true),
       decoration: InputDecoration(labelText: label, isDense: true),
     );
   }
@@ -697,6 +722,100 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
                       ),
                     ),
                   ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _planningField(
+                        'Requested plot count (optional)',
+                        _plotCountController,
+                        keyboardType: TextInputType.number,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: _planningField(
+                        'Land type (optional)',
+                        _landTypeController,
+                        keyboardType: TextInputType.text,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  value: _ruleSet,
+                  decoration: const InputDecoration(
+                    labelText: 'Government rule set',
+                  ),
+                  items: const [
+                    DropdownMenuItem(
+                      value: 'structural',
+                      child: Text('Structural checks only'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'karnataka_2025_outside_lpa',
+                      child: Text('Karnataka outside declared LPA'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'bengaluru_bda_declared_lpa',
+                      child: Text('Bengaluru / BDA declared LPA'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'other_declared_lpa',
+                      child: Text('Other declared LPA'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'india_central',
+                      child: Text('India-wide central guidance'),
+                    ),
+                  ],
+                  onChanged: isGenerating
+                      ? null
+                      : (value) {
+                          if (value != null) {
+                            setState(() => _ruleSet = value);
+                          }
+                        },
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  value: _planningArea,
+                  decoration: const InputDecoration(labelText: 'Planning area'),
+                  items: const [
+                    DropdownMenuItem(value: 'unknown', child: Text('Unknown')),
+                    DropdownMenuItem(
+                      value: 'karnataka_outside_lpa',
+                      child: Text('Karnataka outside declared LPA'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'bengaluru_bda_declared_lpa',
+                      child: Text('Bengaluru / BDA declared LPA'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'other_declared_lpa',
+                      child: Text('Other declared LPA'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'india_central',
+                      child: Text('India-wide central jurisdiction'),
+                    ),
+                  ],
+                  onChanged: isGenerating
+                      ? null
+                      : (value) {
+                          if (value != null) {
+                            setState(() => _planningArea = value);
+                          }
+                        },
+                ),
+                const Padding(
+                  padding: EdgeInsets.only(top: 8),
+                  child: Text(
+                    'Rule sets without verified source documents are not enforced as legal requirements.',
+                    style: TextStyle(color: Colors.white60, fontSize: 11),
+                  ),
                 ),
                 const SizedBox(height: 12),
                 if (generationError != null) ...[

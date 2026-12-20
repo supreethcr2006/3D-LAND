@@ -1,8 +1,10 @@
 import json
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from app import graphics_integration
 from app.main import app
 
 
@@ -17,6 +19,17 @@ RECTANGLE = [
 RECTANGLE_CSV = "longitude,latitude\n" + "".join(
     f"{longitude},{latitude}\n" for longitude, latitude in RECTANGLE
 )
+
+
+@pytest.fixture
+def artifact_directories(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    samples_dir = tmp_path / "samples"
+    output_dir = tmp_path / "output"
+    samples_dir.mkdir()
+    output_dir.mkdir()
+    monkeypatch.setattr(graphics_integration, "SAMPLES_DIR", samples_dir)
+    monkeypatch.setattr(graphics_integration, "OUTPUT_DIR", output_dir)
+    return samples_dir, output_dir
 
 
 def assert_metric_response(result):
@@ -246,3 +259,133 @@ def test_upload_rejects_files_over_configured_size_limit(monkeypatch):
         files={"file": ("boundary.csv", "0,0\n60,0\n60,40\n0,40\n0,0\n")},
     )
     assert response.status_code == 413
+
+
+def test_planning_rule_sets_are_discoverable():
+    response = client.get("/api/v1/planning/rule-sets")
+    assert response.status_code == 200
+    assert "structural" in response.json()["rule_sets"]
+
+
+def test_layout_accepts_plot_count_land_type_and_rule_fields(
+    artifact_directories,
+):
+    response = client.post(
+        "/api/v1/lands",
+        json={
+            "coordinates": RECTANGLE,
+            "land_id": "Planning-Test",
+            "plot_width": 10,
+            "plot_length": 12,
+            "road_width": 4,
+            "setback_distance": 1,
+            "open_space_percentage": 10,
+            "requested_plot_count": 2,
+            "land_type": "residential",
+            "government_rule_set": "karnataka_2025_outside_lpa",
+            "planning_area": "bengaluru_bda_declared_lpa",
+        },
+    )
+    assert response.status_code == 200
+    layout = response.json()["layout"]
+    assert layout["requested_plot_count"] == 2
+    assert layout["total_plots"] <= 2
+    assert layout["land_type"] == "residential"
+    assert layout["government_rule_set"] == "karnataka_2025_outside_lpa"
+    assert layout["planning_area"] == "bengaluru_bda_declared_lpa"
+    assert layout["government_rule_validation"]["is_valid"] is True
+    assert (
+        layout["government_rule_validation"]["mandatory_rules_applied"]
+        is False
+    )
+    assert layout["ml_recommendation"]["model_status"] == "utility_ranker"
+    assert layout["ml_recommendation"]["training_status"] == (
+        "not_trained_no_reviewed_labels"
+    )
+    assert layout["ml_recommendation"]["rotated_probability"] is None
+
+
+def test_api_rejects_generation_when_no_candidate_passes_planning_rules(
+    artifact_directories,
+    monkeypatch,
+):
+    from app import subdivision
+
+    def reject_every_candidate(_layout, _rule_set, _land_type, _planning_area):
+        return {"is_valid": False, "errors": ["not applicable"]}
+
+    monkeypatch.setattr(
+        subdivision, "validate_layout_against_rules", reject_every_candidate
+    )
+    response = client.post(
+        "/api/v1/lands",
+        json={
+            "coordinates": RECTANGLE,
+            "land_id": "No-Valid-Candidate",
+            "plot_width": 10,
+            "plot_length": 12,
+            "road_width": 4,
+            "setback_distance": 1,
+        },
+    )
+
+    assert response.status_code == 422
+    assert "No independently validated layout candidate" in response.json()["detail"]
+    samples_dir, output_dir = artifact_directories
+    assert list(samples_dir.iterdir()) == []
+    assert list(output_dir.iterdir()) == []
+
+
+def test_generated_layout_can_be_retrieved_and_listed(
+    artifact_directories,
+):
+    create = client.post(
+        "/api/v1/lands",
+        json={
+            "coordinates": RECTANGLE,
+            "land_id": "Retrieve-Test",
+            "plot_width": 10,
+            "plot_length": 12,
+        },
+    )
+    assert create.status_code == 200
+
+    listed = client.get("/api/v1/lands")
+    assert listed.status_code == 200
+    ids = {land["land_id"] for land in listed.json()["lands"]}
+    assert "retrieve-test" in ids
+
+    fetched = client.get("/api/v1/lands/retrieve-test")
+    assert fetched.status_code == 200
+    assert fetched.json()["land_id"] == "retrieve-test"
+
+
+def test_generated_id_matches_persisted_layout_and_model(artifact_directories):
+    samples_dir, output_dir = artifact_directories
+    response = client.post(
+        "/api/v1/lands",
+        json={
+            "coordinates": RECTANGLE,
+            "plot_width": 10,
+            "plot_length": 12,
+            "road_width": 4,
+            "setback_distance": 1,
+        },
+    )
+
+    assert response.status_code == 200
+    result = response.json()
+    land_id = result["land_id"]
+    assert result["layout"]["land_id"] == land_id
+
+    sample = json.loads((samples_dir / f"{land_id}.json").read_text())
+    assert sample["land_id"] == land_id
+
+    fetched = client.get(f"/api/v1/lands/{land_id}")
+    assert fetched.status_code == 200
+    assert fetched.json()["land_id"] == land_id
+
+    model = client.get(f"/api/v1/lands/{land_id}/model")
+    assert model.status_code == 200
+    assert model.content[:4] == b"glTF"
+    assert (output_dir / f"{land_id}_model.glb").is_file()

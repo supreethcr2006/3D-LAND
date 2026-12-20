@@ -1,6 +1,6 @@
 # 3D-LAND API Contract
 
-This document describes the seven routes implemented by the FastAPI backend
+This document describes the routes implemented by the FastAPI backend
 (`backend/app/main.py`) and the data exchanged with the geometry and graphics
 modules. The examples below are **illustrative only**: measurements,
 coordinates, generated identifiers, and download URLs depend on the submitted
@@ -17,6 +17,10 @@ boundary and runtime environment.
 | `POST` | `/api/v1/lands` | JSON `LandGenerationRequest` | `200`, `LandGenerationResult` JSON |
 | `POST` | `/api/v1/lands/upload` | Multipart form with `file`, optional `land_id` and `name` | `200`, `LandGenerationResult` JSON |
 | `GET` | `/api/v1/lands/{land_id}/model` | Land ID in the path | `200`, binary GLB file |
+| `GET` | `/api/v1/planning/rule-sets` | None | `200`, available rule-set identifiers |
+| `GET` | `/api/v1/planning/rule-sets/{rule_set}` | Rule-set identifier | `200`, rule-set document or `404` |
+| `GET` | `/api/v1/lands` | None | `200`, generated land/layout summaries |
+| `GET` | `/api/v1/lands/{land_id}` | Land ID in the path | `200`, stored layout JSON or `404` |
 
 The route list above is the complete set of application routes documented
 here. FastAPI also provides its standard OpenAPI and interactive documentation
@@ -36,11 +40,15 @@ can additionally include `land_id` and `name`.
 | `name` | String | No; generation only | `"Land Parcel"`; 1–200 characters. |
 | `plot_width` | Number or `null` | No | Requested plot width in metres. Must be supplied together with `plot_length`. |
 | `plot_length` | Number or `null` | No | Requested plot length in metres. Must be supplied together with `plot_width`. |
+| `requested_plot_count` | Integer or `null` | No | Optional maximum count; the geometry engine may return fewer when the land cannot fit it. |
+| `land_type` | String or `null` | No | Optional land-use category, such as `residential`. |
+| `government_rule_set` | String or `null` | No | Optional identifier loaded from the server's planning-rule registry. `structural` is the built-in rule set and contains no jurisdiction-specific legal values. |
+| `planning_area` | String | No | One of `unknown`, `karnataka_outside_lpa`, `bengaluru_bda_declared_lpa`, `other_declared_lpa`, or `india_central`; defaults to `unknown`. A jurisdiction-specific rule set is not applied unless its source and scope are verified and the selected area matches. |
 | `min_plot_area` | Number or `null` | No | Minimum accepted plot area. |
 | `max_plot_area` | Number or `null` | No | Maximum accepted plot area. |
 | `road_width` | Number | No | Internal road width in metres; default `4.0`. |
 | `setback_distance` | Number | No | Setback distance in metres; default `1.0`. |
-| `open_space_percentage` | Number | No | Percentage of buildable land reserved for a park/open-space region; `0` to `100`, default `10.0`. |
+| `open_space_percentage` | Number | No | Requested percentage of land remaining after road and setback reservations for a park/open-space region; `0` to `100`, default `10.0`. |
 | `preferred_orientation` | String | No | `"auto"`, `"normal"`, or `"rotated"`; default `"auto"`. |
 | `extrusion_height` | Number | No | Land and component extrusion height in metres; default `0.5`. |
 | `building_height` | Number or `null` | No | Optional building-height extrusion above the plot height. |
@@ -183,9 +191,24 @@ When subdivision parameters are supplied, `layout` contains:
 | `setbacks` | Object | Setback distance, area and geometry. |
 | `common_areas` | Array | Allocated park/open-space polygons and areas. |
 | `buildable_area` | Number | Area available after roads, setbacks and common areas. |
+| `requested_open_space_percentage` | Number | Requested common-area percentage, measured against land remaining after roads and setbacks. |
+| `achieved_open_space_percentage` | Number | Actual common-area geometry area divided by the same post-road, post-setback land area. |
+| `open_space_base_area` | Number | Area against which requested and achieved open-space percentages are measured. |
 | `selected_orientation` | String | Selected normal or rotated plot orientation. |
-| `recommendation` | Object | Transparent rule-based layout recommendation and score. |
+| `recommendation` | Object | Transparent layout recommendation and score. |
+| `ml_recommendation` | Object | Transparent multi-objective utility-ranker status, predicted orientation, per-candidate scores, legacy-baseline comparison, and selection reason. It is not a trained model or legal validation; `rotated_probability` is `null`. |
+| `government_rule_validation` | Object | Independent rule-set validation result, scope, source status, compliance status (`pass`, `fail`, or `unknown`), rule results, and whether mandatory rules were applied. Unverified or out-of-scope rules remain unknown and are never converted into guessed compliance. |
 | `validation` | Object | Layout validity and validation errors. |
+| `warnings` | Array | Non-fatal layout limitations, including when no plots fit or the requested open-space percentage cannot be achieved. |
+
+Automatic orientation selection considers only independently validated normal
+and 90-degree-rotated rectangular grids. The transparent utility ranker
+considers plot utilization, road-area efficiency, requested open-space fit,
+requested plot-count achievement, dimension suitability, boundary fit, and
+layout compactness. The legacy lexicographic baseline breaks utility ties.
+Geometry and applicable government-rule validation happen before ranking; the
+ranker cannot override either. A requested `normal` or `rotated` orientation is
+honored rather than overridden by automatic ranking.
 
 **Illustrative generation response** (the URL is an example):
 
