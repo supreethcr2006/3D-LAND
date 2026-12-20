@@ -10,6 +10,7 @@
   "mean_utility_delta_vs_legacy_baseline": 0.0021337072980107674,
   "invalid_candidate_selections": 0,
   "training_data_used": false,
+  "learned_ranker_used": false,
   "accuracy_metric": null,
   "government_compliance_claim": false,
   "note": "This is a deterministic synthetic scenario comparison of a hand-specified utility ranker and the legacy geometry baseline. The candidates are not planner-reviewed layouts, so agreement and utility scores do not establish real-world preference quality or government compliance."

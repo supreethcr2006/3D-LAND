@@ -1,0 +1,42 @@
+{
+    "layout_id": "LAYOUT_PARKS_001",
+    "coordinate_system": "local_meters",
+    "units": "meters",
+    "land_boundary": [[0, 0], [30, 0], [30, 20], [0, 20], [0, 0]],
+    "plots": [
+        {
+            "plot_id": "PLOT_001",
+            "height": 0.5,
+            "boundary": [[1, 1], [6, 1], [6, 6], [1, 6], [1, 1]]
+        },
+        {
+            "plot_id": "PLOT_002",
+            "height": 0.7,
+            "boundary": [[1, 8], [6, 8], [6, 13], [1, 13], [1, 8]]
+        }
+    ],
+    "roads": [
+        {
+            "road_id": "ROAD_001",
+            "height": 0.08,
+            "boundary": [[8, 0], [10, 0], [10, 20], [8, 20], [8, 0]]
+        }
+    ],
+    "parks": [
+        {
+            "area_id": "PARK_001",
+            "name": "Irregular Neighborhood Park",
+            "geometry": {
+                "type": "Polygon",
+                "coordinates": [[[13, 2], [22, 2], [24, 6], [21, 10], [14, 9], [13, 2]]]
+            }
+        }
+    ],
+    "common_areas": [
+        {
+            "area_id": "COMMON_AREA_001",
+            "name": "Community Plaza",
+            "boundary": [[13, 12], [23, 12], [23, 18], [13, 18], [13, 12]]
+        }
+    ]
+}

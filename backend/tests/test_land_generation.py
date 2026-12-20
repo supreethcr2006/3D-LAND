@@ -57,6 +57,9 @@ def assert_generated_model(response, artifact_directories):
     assert result["perimeter"] > 0
     assert result["bounding_box"][0:2] == [0.0, 0.0]
     assert result["local_coordinates"] == result["boundary"]
+    assert result["classification"]["features"]["area"] == pytest.approx(
+        result["area"]
+    )
 
     samples_dir, output_dir = artifact_directories
     land_id = result["land_id"]

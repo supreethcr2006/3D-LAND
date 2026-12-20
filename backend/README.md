@@ -66,27 +66,49 @@ results.
 
 ### Layout recommendation and planning rules
 
-The backend compares normal and 90-degree-rotated layouts with a transparent
-multi-objective utility ranker. It considers plot utilization, road-area
-efficiency, requested open-space fit, requested plot-count achievement, plot
-dimension suitability, boundary fit, and layout compactness. This is a
-deterministic heuristic, not a trained ML model. Supervised training is
-withheld because the available synthetic labels reproduce the legacy
-plot-count rule instead of representing reviewed layout preferences.
+The backend compares normal and 90-degree-rotated layouts after independent
+geometry and configured-constraint validation. The checked-in pairwise
+logistic ranker estimates orientation from layout features and was trained on
+reproducible synthetic geometry/objective labels. Its holdout metrics measure
+agreement with that synthetic objective only, not planner-reviewed preferences
+or real-world suitability. If the JSON model is missing, a transparent utility
+ranker is used; an invalid model fails explicitly. Neither ranker can override
+geometry or mandatory planning rules.
 
-Each candidate is independently checked by the backend geometry validator and
-the planning-rule validator before it can be ranked. The ranker cannot override
-invalid geometry or verified, applicable mandatory rules. Run the synthetic
-comparison and training-readiness report from the repository root:
+Train and evaluate the model from the repository root:
 
 ```powershell
-python ml/evaluation/evaluate_model.py
-python ml/training/train_layout_model.py
+py -3.12 ml/training/train_layout_model.py --samples 500 --seed 2026 --epochs 1200
 ```
 
-The synthetic comparison is not evidence of real-world preference quality or
-government compliance. The legacy NumPy model and synthetic dataset are
-retained for comparison but are not used in recommendations.
+The run creates a train/test-separated synthetic CSV, JSON model, and
+evaluation report under `ml/`. Training requires the backend geometry
+dependencies and does not use or overwrite the legacy NumPy model/data.
+Synthetic results are not evidence of real-world preference quality or
+government compliance.
+
+Land classification is derived from the validated polygon: area and perimeter,
+axis-aligned and minimum-rotated-rectangle dimensions, regularity, rectangular
+and square shape, convexity/concavity, aspect ratio, compactness, vertex count,
+and holes. Parcel size labels are emitted only when the caller provides area
+thresholds. Every emitted class includes its geometric explanation.
+
+Subdivision places complete rectangular plots inside the remaining buildable
+geometry, after roads, setbacks, and requested common areas are reserved. It
+tries the normal and 90-degree-rotated plot dimensions, validates each
+candidate, and ranks only candidates that pass configured constraints. It is
+not a general polygon tessellator; difficult irregular parcels can legitimately
+have unused area or no feasible plots.
+
+Layout comparison reports disjoint road, setback, open-space, plot, and unused
+areas. Its numeric evaluation score is buildable-area utilization percentage.
+Valid alternatives are ranked by that score, then total plot area, plot count,
+and lower unused area. Invalid alternatives remain visible in reports but are
+never recommended.
+
+The backend also exposes preview recommendations, configurable planning
+validation, and alternative layout comparison. Their request and response contracts are documented in
+[`docs/API_CONTRACT.md`](../docs/API_CONTRACT.md).
 
 The built-in `structural` rule set contains no jurisdiction-specific legal
 values. The backend registry separates Karnataka outside declared LPAs,
@@ -113,6 +135,10 @@ files:
 | `GET` | `/health` | Returns the service health status. |
 | `POST` | `/api/v1/boundaries/validate` | Validates and measures a coordinate-array boundary. |
 | `POST` | `/api/v1/boundaries/upload` | Parses and validates a survey CSV. |
+| `POST` | `/api/v1/lands/classify` | Classifies land geometry and returns measured shape features. |
+| `POST` | `/api/v1/lands/recommendations` | Previews geometry-validated normal and rotated subdivision alternatives without persisting artifacts. |
+| `POST` | `/api/v1/planning/validate-layout` | Validates one local-metre layout against caller-configured structural constraints. |
+| `POST` | `/api/v1/lands/compare-layouts` | Compares, validates, and ranks multiple local-metre alternatives. |
 
 Use the land endpoints to validate and generate a model in one request:
 

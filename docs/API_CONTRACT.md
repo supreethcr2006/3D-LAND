@@ -14,16 +14,19 @@ boundary and runtime environment.
 | `GET` | `/health` | None | `200`, health JSON |
 | `POST` | `/api/v1/boundaries/validate` | JSON `BoundaryRequest` | `200`, `BoundaryValidationResult` JSON |
 | `POST` | `/api/v1/boundaries/upload` | Multipart form with `file` | `200`, `BoundaryValidationResult` JSON |
+| `POST` | `/api/v1/lands/classify` | JSON `LandClassificationRequest` | `200`, geometry-derived classes and features |
+| `POST` | `/api/v1/lands/recommendations` | JSON `LandGenerationRequest` with plot dimensions | `200`, classification, layout alternatives, and graphics-compatible recommendation |
+| `POST` | `/api/v1/lands/compare-layouts` | Local-metre land boundary and at least two layout objects | `200`, validation, metrics, and ranking |
 | `POST` | `/api/v1/lands` | JSON `LandGenerationRequest` | `200`, `LandGenerationResult` JSON |
-| `POST` | `/api/v1/lands/upload` | Multipart form with `file`, optional `land_id` and `name` | `200`, `LandGenerationResult` JSON |
+| `POST` | `/api/v1/lands/upload` | Multipart form with `file` and optional generation/subdivision fields | `200`, `LandGenerationResult` JSON |
+| `POST` | `/api/v1/planning/validate-layout` | Local-metre land boundary, one layout object, optional constraints | `200`, individual rule results |
 | `GET` | `/api/v1/lands/{land_id}/model` | Land ID in the path | `200`, binary GLB file |
 | `GET` | `/api/v1/planning/rule-sets` | None | `200`, available rule-set identifiers |
 | `GET` | `/api/v1/planning/rule-sets/{rule_set}` | Rule-set identifier | `200`, rule-set document or `404` |
 | `GET` | `/api/v1/lands` | None | `200`, generated land/layout summaries |
 | `GET` | `/api/v1/lands/{land_id}` | Land ID in the path | `200`, stored layout JSON or `404` |
 
-The route list above is the complete set of application routes documented
-here. FastAPI also provides its standard OpenAPI and interactive documentation
+FastAPI also provides its standard OpenAPI and interactive documentation
 routes.
 
 ## Coordinate-array requests
@@ -41,6 +44,9 @@ can additionally include `land_id` and `name`.
 | `plot_width` | Number or `null` | No | Requested plot width in metres. Must be supplied together with `plot_length`. |
 | `plot_length` | Number or `null` | No | Requested plot length in metres. Must be supplied together with `plot_width`. |
 | `requested_plot_count` | Integer or `null` | No | Optional maximum count; the geometry engine may return fewer when the land cannot fit it. |
+| `minimum_plot_count` | Integer or `null` | No | Rejects a recommendation when no candidate meets this minimum. |
+| `maximum_plot_count` | Integer or `null` | No | Caps generated plot count. |
+| `planning_constraints` | Object or `null` | No | Caller-supplied structural constraints; supported fields are described below. |
 | `land_type` | String or `null` | No | Optional land-use category, such as `residential`. |
 | `government_rule_set` | String or `null` | No | Optional identifier loaded from the server's planning-rule registry. `structural` is the built-in rule set and contains no jurisdiction-specific legal values. |
 | `planning_area` | String | No | One of `unknown`, `karnataka_outside_lpa`, `bengaluru_bda_declared_lpa`, `other_declared_lpa`, or `india_central`; defaults to `unknown`. A jurisdiction-specific rule set is not applied unless its source and scope are verified and the selected area matches. |
@@ -56,6 +62,17 @@ can additionally include `land_id` and `name`.
 Extra JSON properties are rejected. The boundary must also form a valid,
 non-empty polygon with positive area. The backend passes the submitted points
 to its polygon geometry implementation.
+
+`planning_constraints` may configure `minimum_plot_width`,
+`maximum_plot_width`, `minimum_plot_length`, `maximum_plot_length`,
+`minimum_plot_area`, `maximum_plot_area`, `minimum_road_width`,
+`minimum_setback_distance`, `minimum_buildable_area`,
+`minimum_open_space_percentage`, `maximum_open_space_percentage`,
+`minimum_plot_count`, `maximum_plot_count`, `require_road_access`,
+`require_connected_roads`, and `road_access_tolerance`. Configured failures
+include individual errors and correction suggestions. These are caller-provided
+rules, not default or legally approved standards. The direct plot-count
+fields are also accepted for the land-generation and recommendation routes.
 
 **Illustrative request for `POST /api/v1/boundaries/validate` or
 `POST /api/v1/lands`:**
@@ -101,8 +118,14 @@ longitude,latitude
 ```
 
 `POST /api/v1/boundaries/upload` accepts only `file`.
-`POST /api/v1/lands/upload` also accepts optional text form fields `land_id`
-and `name`. Those fields follow the JSON generation constraints and defaults.
+`POST /api/v1/lands/upload` accepts the same supported generation and
+subdivision fields as the JSON land request, represented as multipart text
+fields. This includes `land_id`, `name`, plot dimensions/count limits,
+`min_plot_area`, `max_plot_area`, road width, setback distance, open-space
+percentage, orientation, extrusion/building heights, land-use metadata, and
+`planning_constraints`. The latter must be a JSON-encoded object string, for
+example `{"minimum_plot_count":2,"require_road_access":true}`. Invalid JSON
+or constraint values return `422`.
 The configured upload limit defaults to 10 MiB and can be changed with the
 positive integer environment variable `MAX_UPLOAD_SIZE_BYTES`.
 
@@ -180,6 +203,7 @@ not guaranteed for a given input):
 | `land_id` | String | Resolved, lowercase ID used for generated files. If not supplied, a UUID hex string is generated. |
 | `name` | String | Display name. |
 | `model_download_url` | String | URL for the model-download endpoint. |
+| `classification` | Object | Geometry-derived shape classes, explanations, and measured features. |
 | `layout` | Object or `null` | Complete subdivision layout when plot dimensions are supplied. |
 
 When subdivision parameters are supplied, `layout` contains:
@@ -196,19 +220,65 @@ When subdivision parameters are supplied, `layout` contains:
 | `open_space_base_area` | Number | Area against which requested and achieved open-space percentages are measured. |
 | `selected_orientation` | String | Selected normal or rotated plot orientation. |
 | `recommendation` | Object | Transparent layout recommendation and score. |
-| `ml_recommendation` | Object | Transparent multi-objective utility-ranker status, predicted orientation, per-candidate scores, legacy-baseline comparison, and selection reason. It is not a trained model or legal validation; `rotated_probability` is `null`. |
+| `ml_recommendation` | Object | Learned pairwise orientation estimate (when the provenance-validated JSON model exists), feature descriptions, model coefficients, per-candidate factors, training limitations, and legacy comparison. It is not legal validation or evidence of real-world preference quality. |
+| `planning_constraint_validation` | Object | Caller-configured rule results, failures, warnings, and suggestions. |
 | `government_rule_validation` | Object | Independent rule-set validation result, scope, source status, compliance status (`pass`, `fail`, or `unknown`), rule results, and whether mandatory rules were applied. Unverified or out-of-scope rules remain unknown and are never converted into guessed compliance. |
 | `validation` | Object | Layout validity and validation errors. |
 | `warnings` | Array | Non-fatal layout limitations, including when no plots fit or the requested open-space percentage cannot be achieved. |
 
 Automatic orientation selection considers only independently validated normal
-and 90-degree-rotated rectangular grids. The transparent utility ranker
-considers plot utilization, road-area efficiency, requested open-space fit,
-requested plot-count achievement, dimension suitability, boundary fit, and
-layout compactness. The legacy lexicographic baseline breaks utility ties.
-Geometry and applicable government-rule validation happen before ranking; the
-ranker cannot override either. A requested `normal` or `rotated` orientation is
-honored rather than overridden by automatic ranking.
+and 90-degree-rotated rectangular grids. When present, a pairwise logistic
+ranker estimates orientation preference from candidate features; a missing
+model falls back to the transparent utility ranker. The checked-in model is
+trained on reproducible synthetic geometry and objective labels, not
+planner-reviewed or real survey preferences. Probabilities are experimental
+and do not imply legal compliance. Geometry and applicable planning rules are
+checked before ranking and cannot be overridden by the model. A requested
+`normal` or `rotated` orientation is honored rather than overridden by
+automatic ranking.
+
+### Classification and preview recommendations
+
+`POST /api/v1/lands/classify` accepts the geographic boundary fields plus
+optional `relative_tolerance`, `elongated_aspect_ratio`,
+`complex_vertex_threshold`, `small_area_max`, and `large_area_min`. It returns
+geometry-derived area, perimeter, bounding-box and minimum-rotated-rectangle
+dimensions, aspect ratio, vertex count, compactness, irregularity, and
+convex-hull/concavity measurements, classifications, and an explanation for
+each classification. Supported classes include regular/irregular polygon,
+rectangular, square, convex/concave, narrow/elongated, and complex/unusual.
+`small_area` and `large_area` are only reported when the caller supplies area
+thresholds; elongation and complexity cutoffs are configurable geometric
+heuristics.
+
+`POST /api/v1/lands/recommendations` accepts a land-generation request with
+both `plot_width` and `plot_length`. It does not write files or generate a GLB.
+The response contains the classification, selected recommendation, normal and
+rotated candidate reports, configured-rule validation, warnings, and a
+graphics-compatible local-metre `layout` object.
+
+The transparent utility fallback includes its feature weights and feature
+descriptions. When the checked-in pairwise model is used, the response also
+includes its coefficient per feature and explains that probabilities estimate
+agreement with the synthetic geometry objective only. A missing model uses the
+utility fallback; an invalid or unprovenanced model is reported as an error
+rather than being presented as trained.
+
+### Planning validation and alternative comparison
+
+`POST /api/v1/planning/validate-layout` validates one supplied layout against
+its local-metre land boundary and optional `planning_constraints`.
+`POST /api/v1/lands/compare-layouts` takes the same local-metre boundary and
+two or more layout objects. Each alternative reports plot dimensions and
+count, road, setback, open-space, plot and unused areas, utilization,
+constraint violations, and any supplied ML score. Its `evaluation_score` is
+the buildable-area utilization percentage; the ranking ties break by total
+plot area, plot count, then lower unused area. Invalid alternatives receive no
+score and are excluded from ranking. No recommended ID is returned when none
+pass.
+Areas are accounted for using disjoint geometric differences so overlaps
+cannot be double-counted. Valid layouts are ranked by buildable-area
+utilization, total plot area, plot count, then lower unused area.
 
 **Illustrative generation response** (the URL is an example):
 

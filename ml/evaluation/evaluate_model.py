@@ -1,4 +1,4 @@
-"""Compare candidate utility ranking with the legacy baseline on synthetic pairs."""
+"""Compare the legacy utility ranker with its baseline on synthetic pairs."""
 
 from __future__ import annotations
 
@@ -107,7 +107,10 @@ def evaluate(sample_count: int = 1000, seed: int = 7319) -> dict[str, Any]:
         if not any(candidate["is_valid"] for candidate in candidates.values()):
             skipped_no_valid_candidate += 1
             continue
-        result = recommend_orientation(candidates)
+        result = recommend_orientation(
+            candidates,
+            model_path=ML_ROOT / "models" / "ranker_not_available_for_legacy_eval.json",
+        )
         selected = result["predicted_orientation"]
         baseline = result["baseline_orientation"]
         agreements += selected == baseline
@@ -135,6 +138,7 @@ def evaluate(sample_count: int = 1000, seed: int = 7319) -> dict[str, Any]:
         ),
         "invalid_candidate_selections": invalid_selections,
         "training_data_used": False,
+        "learned_ranker_used": False,
         "accuracy_metric": None,
         "government_compliance_claim": False,
         "note": (

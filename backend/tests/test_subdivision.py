@@ -963,7 +963,7 @@ def test_requested_plot_count_reports_when_layout_cannot_supply_count():
     assert any("only 0" in warning for warning in layout["warnings"])
 
 
-def test_utility_ranker_is_reported_without_claiming_a_trained_model():
+def test_learned_ranker_reports_synthetic_training_limitations():
     layout = regenerate_land_layout(
         [(0, 0), (30, 0), (30, 20), (0, 20)],
         plot_width=5,
@@ -973,10 +973,13 @@ def test_utility_ranker_is_reported_without_claiming_a_trained_model():
     )
 
     recommendation = layout["ml_recommendation"]
-    assert recommendation["model_status"] == "utility_ranker"
-    assert recommendation["training_status"] == "not_trained_no_reviewed_labels"
+    assert (
+        recommendation["model_status"]
+        == "trained_on_synthetic_geometry_objective_labels"
+    )
+    assert recommendation["training_status"] == "synthetic_geometry_training_only"
     assert recommendation["predicted_orientation"] in {"normal", "rotated"}
-    assert recommendation["rotated_probability"] is None
+    assert 0 <= recommendation["rotated_probability"] <= 1
     assert recommendation["candidate_scores"]
 
 

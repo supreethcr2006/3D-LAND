@@ -1,3 +1,4 @@
+import math
 
 import numpy as np
 import trimesh
@@ -14,6 +15,7 @@ SETBACK_COLOR = [190, 188, 177, 255]
 BUILDING_COLOR = [190, 155, 109, 255]
 PLOT_BOUNDARY_COLOR = [101, 88, 68, 255]
 PLOT_BOUNDARY_WIDTH = 0.15
+BULK_LAYOUT_THRESHOLD = 256
 
 SURFACE_OFFSETS = {
     "setback": 0.001,
@@ -26,9 +28,11 @@ PLOT_BOUNDARY_OFFSET = 0.0005
 
 
 def _set_pbr_material(mesh, color, material_name: str):
+    pbr_name = "LANDGEN_" + "_".join(str(channel) for channel in color)
+    mesh.metadata["material_role"] = material_name
     mesh.visual = TextureVisuals(
         material=PBRMaterial(
-            name=material_name,
+            name=pbr_name,
             baseColorFactor=color,
             metallicFactor=0.0,
             roughnessFactor=0.85,
@@ -57,7 +61,12 @@ def create_3d_land(polygon: Polygon, thickness=0.5):
 
 
 def export_3d_land(mesh, output_path):
-    mesh.export(output_path)
+    export_mesh = mesh.copy()
+    rotation = trimesh.transformations.rotation_matrix(
+        math.radians(-90), [1, 0, 0]
+    )
+    export_mesh.apply_transform(rotation)
+    export_mesh.export(output_path)
     print(f"3D land model exported: {output_path}")
 
 
@@ -128,10 +137,17 @@ def create_surface_mesh(
     return _set_pbr_material(mesh, color, component_id)
 
 
-def _validate_component_within_land(geometry, land_polygon: Polygon, component_id: str):
+def _validate_component_within_land(
+    geometry,
+    land_polygon: Polygon,
+    component_id: str,
+    land_coverage=None,
+):
     if not geometry.is_valid:
         raise ValueError(f"{component_id} has invalid geometry.")
-    if not geometry.is_empty and not land_polygon.buffer(1e-7).covers(geometry):
+    if land_coverage is None:
+        land_coverage = land_polygon.buffer(1e-7)
+    if not geometry.is_empty and not land_coverage.covers(geometry):
         raise ValueError(f"{component_id} extends outside the land boundary.")
 
 
@@ -143,9 +159,19 @@ def _add_surface_geometry(
     component_id: str,
     color: list[int],
     height: float,
+    land_coverage=None,
 ):
-    _validate_component_within_land(geometry, land_polygon, component_id)
-    clipped_geometry = geometry.intersection(land_polygon)
+    _validate_component_within_land(
+        geometry,
+        land_polygon,
+        component_id,
+        land_coverage,
+    )
+    clipped_geometry = (
+        geometry
+        if land_polygon.covers(geometry)
+        else geometry.intersection(land_polygon)
+    )
     polygons = iter_polygon_parts(clipped_geometry)
     for index, polygon in enumerate(polygons, start=1):
         name = (
@@ -176,6 +202,10 @@ def create_layout_scene(
         raise ValueError("Building height must be a positive finite number.")
 
     scene = trimesh.Scene()
+    land_coverage = land_polygon.buffer(1e-7)
+    bulk_layout = len(plots) > BULK_LAYOUT_THRESHOLD
+    boundary_meshes = []
+    building_meshes = []
 
     land_mesh = create_colored_extrusion(
         land_polygon,
@@ -195,7 +225,12 @@ def create_layout_scene(
         plot_id = str(plot.get("plot_id", ""))
         if not plot_id:
             raise ValueError("Every plot must have a plot_id.")
-        _validate_component_within_land(plot_polygon, land_polygon, plot_id)
+        _validate_component_within_land(
+            plot_polygon,
+            land_polygon,
+            plot_id,
+            land_coverage,
+        )
         _add_surface_geometry(
             scene,
             plot_polygon,
@@ -204,6 +239,7 @@ def create_layout_scene(
             plot_id,
             PLOT_COLOR,
             base_top + SURFACE_OFFSETS["plot"],
+            land_coverage,
         )
 
         plot_boundary = (
@@ -211,17 +247,33 @@ def create_layout_scene(
             .buffer(PLOT_BOUNDARY_WIDTH / 2, join_style="mitre")
             .intersection(plot_polygon)
         )
-        _add_surface_geometry(
-            scene,
-            plot_boundary,
-            land_polygon,
-            f"{plot_id}_BOUNDARY",
-            f"{plot_id} boundary",
-            PLOT_BOUNDARY_COLOR,
+        boundary_height = (
             base_top
             + SURFACE_OFFSETS["plot"]
-            + PLOT_BOUNDARY_OFFSET,
+            + PLOT_BOUNDARY_OFFSET
         )
+        if bulk_layout:
+            clipped_boundary = plot_boundary.intersection(land_polygon)
+            for polygon in iter_polygon_parts(clipped_boundary):
+                boundary_meshes.append(
+                    create_surface_mesh(
+                        polygon,
+                        boundary_height,
+                        PLOT_BOUNDARY_COLOR,
+                        "PLOT_BOUNDARIES",
+                    )
+                )
+        else:
+            _add_surface_geometry(
+                scene,
+                plot_boundary,
+                land_polygon,
+                f"{plot_id}_BOUNDARY",
+                f"{plot_id} boundary",
+                PLOT_BOUNDARY_COLOR,
+                boundary_height,
+                land_coverage,
+            )
 
         if building_height is not None:
             building_mesh = create_colored_extrusion(
@@ -240,10 +292,33 @@ def create_layout_scene(
                         + BUILDING_CLEARANCE,
                     ]
                 )
-                scene.add_geometry(
-                    building_mesh,
-                    geom_name=f"{plot['plot_id']}_BUILDING",
-                )
+                if bulk_layout:
+                    building_meshes.append(building_mesh)
+                else:
+                    scene.add_geometry(
+                        building_mesh,
+                        geom_name=f"{plot['plot_id']}_BUILDING",
+                    )
+
+    if boundary_meshes:
+        boundary_mesh = trimesh.util.concatenate(boundary_meshes)
+        boundary_mesh.metadata = {"component_id": "PLOT_BOUNDARIES"}
+        _set_pbr_material(
+            boundary_mesh,
+            PLOT_BOUNDARY_COLOR,
+            "PLOT_BOUNDARIES",
+        )
+        scene.add_geometry(boundary_mesh, geom_name="PLOT_BOUNDARIES")
+
+    if building_meshes:
+        building_mesh = trimesh.util.concatenate(building_meshes)
+        building_mesh.metadata = {"component_id": "BUILDING_MASSES"}
+        _set_pbr_material(
+            building_mesh,
+            BUILDING_COLOR,
+            "BUILDING_MASSES",
+        )
+        scene.add_geometry(building_mesh, geom_name="BUILDING_MASSES")
 
     if road:
         road_geometry = geometry_from_mapping(road.get("geometry"))
@@ -255,6 +330,7 @@ def create_layout_scene(
             "Road",
             ROAD_COLOR,
             base_top + SURFACE_OFFSETS["road"],
+            land_coverage,
         )
 
     for common_area in common_areas:
@@ -268,6 +344,7 @@ def create_layout_scene(
             str(common_id),
             PARK_COLOR,
             base_top + SURFACE_OFFSETS["common"],
+            land_coverage,
         )
 
     if setbacks:
@@ -280,11 +357,25 @@ def create_layout_scene(
             "Setback",
             SETBACK_COLOR,
             base_top + SURFACE_OFFSETS["setback"],
+            land_coverage,
         )
 
     return scene
 
 
 def export_3d_scene(scene, output_path):
-    scene.export(output_path)
+    export_scene = scene.copy()
+    graph = export_scene.graph
+    transforms = graph.transforms
+    # Batch cache invalidation avoids re-hashing large layout graphs per node.
+    for child in transforms.children[graph.base_frame]:
+        edge = transforms.edge_data[(graph.base_frame, child)]
+        matrix = edge["matrix"]
+        edge["matrix"] = np.stack(
+            (matrix[0], matrix[2], -matrix[1], matrix[3])
+        )
+    transforms._hash = None
+    transforms._cache.clear()
+    graph._cache.clear()
+    export_scene.export(output_path)
     print(f"3D layout exported: {output_path}")

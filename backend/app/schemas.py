@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
 
@@ -76,6 +76,47 @@ class BoundaryValidationResult(BaseModel):
     )
 
 
+class PlanningConstraints(BaseModel):
+    minimum_plot_width: FiniteFloat | None = Field(default=None, gt=0)
+    maximum_plot_width: FiniteFloat | None = Field(default=None, gt=0)
+    minimum_plot_length: FiniteFloat | None = Field(default=None, gt=0)
+    maximum_plot_length: FiniteFloat | None = Field(default=None, gt=0)
+    minimum_plot_area: FiniteFloat | None = Field(default=None, gt=0)
+    maximum_plot_area: FiniteFloat | None = Field(default=None, gt=0)
+    minimum_road_width: FiniteFloat | None = Field(default=None, gt=0)
+    minimum_setback_distance: FiniteFloat | None = Field(default=None, ge=0)
+    minimum_buildable_area: FiniteFloat | None = Field(default=None, ge=0)
+    minimum_open_space_percentage: FiniteFloat | None = Field(
+        default=None, ge=0, le=100
+    )
+    maximum_open_space_percentage: FiniteFloat | None = Field(
+        default=None, ge=0, le=100
+    )
+    minimum_plot_count: int | None = Field(default=None, ge=1)
+    maximum_plot_count: int | None = Field(default=None, ge=1)
+    require_road_access: bool | None = None
+    require_connected_roads: bool | None = None
+    road_access_tolerance: FiniteFloat | None = Field(default=None, ge=0)
+
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="after")
+    def validate_constraint_ranges(self) -> "PlanningConstraints":
+        for minimum, maximum in (
+            (self.minimum_plot_width, self.maximum_plot_width),
+            (self.minimum_plot_length, self.maximum_plot_length),
+            (self.minimum_plot_area, self.maximum_plot_area),
+            (
+                self.minimum_open_space_percentage,
+                self.maximum_open_space_percentage,
+            ),
+            (self.minimum_plot_count, self.maximum_plot_count),
+        ):
+            if minimum is not None and maximum is not None and minimum > maximum:
+                raise ValueError("A minimum planning constraint exceeds its maximum.")
+        return self
+
+
 class LandGenerationRequest(BoundaryRequest):
     land_id: str | None = Field(
         default=None,
@@ -87,13 +128,16 @@ class LandGenerationRequest(BoundaryRequest):
         max_length=200,
         description="Display name for the land parcel.",
     )
-    plot_width: float | None = Field(default=None, gt=0, description="Requested plot width in metres.")
-    plot_length: float | None = Field(default=None, gt=0, description="Requested plot length in metres.")
+    plot_width: FiniteFloat | None = Field(default=None, gt=0, description="Requested plot width in metres.")
+    plot_length: FiniteFloat | None = Field(default=None, gt=0, description="Requested plot length in metres.")
     requested_plot_count: int | None = Field(
         default=None,
         ge=1,
         description="Optional requested maximum number of plots to generate.",
     )
+    minimum_plot_count: int | None = Field(default=None, ge=1)
+    maximum_plot_count: int | None = Field(default=None, ge=1)
+    planning_constraints: PlanningConstraints | None = None
     land_type: str | None = Field(
         default=None,
         max_length=100,
@@ -117,17 +161,95 @@ class LandGenerationRequest(BoundaryRequest):
             "jurisdiction-specific rules."
         ),
     )
-    min_plot_area: float | None = Field(default=None, ge=0, description="Minimum acceptable plot area.")
-    max_plot_area: float | None = Field(default=None, ge=0, description="Maximum acceptable plot area.")
-    road_width: float = Field(default=4.0, gt=0, description="Internal road width in metres.")
-    setback_distance: float = Field(default=1.0, ge=0, description="Setback distance in metres.")
-    open_space_percentage: float = Field(default=10.0, ge=0, le=100, description="Percentage reserved for parks or open space.")
+    min_plot_area: FiniteFloat | None = Field(default=None, ge=0, description="Minimum acceptable plot area.")
+    max_plot_area: FiniteFloat | None = Field(default=None, ge=0, description="Maximum acceptable plot area.")
+    road_width: FiniteFloat = Field(default=4.0, gt=0, description="Internal road width in metres.")
+    setback_distance: FiniteFloat = Field(default=1.0, ge=0, description="Setback distance in metres.")
+    open_space_percentage: FiniteFloat = Field(default=10.0, ge=0, le=100, description="Percentage reserved for parks or open space.")
     preferred_orientation: Literal["auto", "normal", "rotated"] = Field(
         default="auto",
         description="Preferred plot orientation.",
     )
-    extrusion_height: float = Field(default=0.5, gt=0, description="Land base extrusion height.")
-    building_height: float | None = Field(default=None, gt=0, description="Optional building/plot extrusion height.")
+    extrusion_height: FiniteFloat = Field(default=0.5, gt=0, description="Land base extrusion height.")
+    building_height: FiniteFloat | None = Field(default=None, gt=0, description="Optional building/plot extrusion height.")
+
+    @model_validator(mode="after")
+    def validate_plot_count_range(self) -> "LandGenerationRequest":
+        minimum_counts = [
+            count
+            for count in (
+                self.minimum_plot_count,
+                (
+                    self.planning_constraints.minimum_plot_count
+                    if self.planning_constraints is not None
+                    else None
+                ),
+            )
+            if count is not None
+        ]
+        maximum_counts = [
+            count
+            for count in (
+                self.maximum_plot_count,
+                (
+                    self.planning_constraints.maximum_plot_count
+                    if self.planning_constraints is not None
+                    else None
+                ),
+            )
+            if count is not None
+        ]
+        if (
+            minimum_counts
+            and maximum_counts
+            and max(minimum_counts) > min(maximum_counts)
+        ):
+            raise ValueError("minimum_plot_count must not exceed maximum_plot_count.")
+        if (
+            self.min_plot_area is not None
+            and self.max_plot_area is not None
+            and self.min_plot_area > self.max_plot_area
+        ):
+            raise ValueError("min_plot_area must not exceed max_plot_area.")
+        return self
+
+
+class LandClassificationRequest(BoundaryRequest):
+    relative_tolerance: FiniteFloat = Field(default=1e-3, gt=0, le=1)
+    elongated_aspect_ratio: FiniteFloat = Field(default=3.0, gt=0)
+    complex_vertex_threshold: int = Field(default=8, ge=4)
+    small_area_max: FiniteFloat | None = Field(default=None, gt=0)
+    large_area_min: FiniteFloat | None = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def validate_area_thresholds(self) -> "LandClassificationRequest":
+        if (
+            self.small_area_max is not None
+            and self.large_area_min is not None
+            and self.small_area_max >= self.large_area_min
+        ):
+            raise ValueError("small_area_max must be less than large_area_min.")
+        return self
+
+
+class LayoutComparisonRequest(BaseModel):
+    land_boundary: list[tuple[FiniteFloat, FiniteFloat]] = Field(min_length=4)
+    coordinate_system: Literal["local_meters"] = "local_meters"
+    units: Literal["meters"] = "meters"
+    layouts: list[dict[str, Any]] = Field(min_length=2, max_length=20)
+    planning_constraints: PlanningConstraints | None = None
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class PlanningValidationRequest(BaseModel):
+    land_boundary: list[tuple[FiniteFloat, FiniteFloat]] = Field(min_length=4)
+    coordinate_system: Literal["local_meters"] = "local_meters"
+    units: Literal["meters"] = "meters"
+    layout: dict[str, Any]
+    planning_constraints: PlanningConstraints | None = None
+
+    model_config = ConfigDict(extra="forbid")
 
 
 class LandGenerationResult(BoundaryValidationResult):
@@ -135,6 +257,9 @@ class LandGenerationResult(BoundaryValidationResult):
     name: str = Field(description="Display name for the land parcel.")
     model_download_url: str = Field(
         description="API endpoint from which the generated GLB model can be downloaded."
+    )
+    classification: dict[str, Any] = Field(
+        description="Geometry-derived land classifications and measured shape features."
     )
     layout: dict | None = Field(
         default=None,

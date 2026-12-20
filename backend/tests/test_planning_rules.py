@@ -1,3 +1,6 @@
+import pytest
+
+import app.planning_rules as planning_rules
 from app.planning_rules import (
     available_rule_sets,
     load_rule_set,
@@ -85,3 +88,66 @@ def test_registry_entries_cite_the_reference_pdf_but_have_no_government_source()
         assert document["reference_document"].endswith(
             "India_Karnataka_Residential_Layout_Planning_Rules_Copilot_Reference.pdf"
         )
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [
+        {"minimum_plot_width": "not-a-number"},
+        {"minimum_plot_width": 8, "maximum_plot_width": 4},
+    ],
+)
+def test_invalid_verified_rule_values_are_reported_without_comparison_errors(
+    monkeypatch, rules
+):
+    monkeypatch.setattr(
+        planning_rules,
+        "load_rule_set",
+        lambda _: {
+            "rule_set": "verified-test",
+            "label": "Test rules",
+            "scope": "structural",
+            "status": "verified",
+            "government_source": "test fixture",
+            "rules": rules,
+        },
+    )
+
+    result = validate_layout_against_rules(
+        {
+            "plots": [{"width": 5, "length": 6, "area": 30}],
+            "road_width": 3,
+            "setback_distance": 0,
+            "achieved_open_space_percentage": 0,
+        },
+        "verified-test",
+        land_type="residential",
+    )
+
+    assert result["is_valid"] is False
+    assert result["compliance_status"] == "fail"
+    assert result["errors"]
+
+
+def test_verified_plot_rule_fails_when_layout_has_no_plots(monkeypatch):
+    monkeypatch.setattr(
+        planning_rules,
+        "load_rule_set",
+        lambda _: {
+            "rule_set": "verified-test",
+            "label": "Test rules",
+            "scope": "structural",
+            "status": "verified",
+            "government_source": "test fixture",
+            "rules": {"minimum_plot_width": 3},
+        },
+    )
+
+    result = validate_layout_against_rules(
+        {"plots": []},
+        "verified-test",
+        land_type="residential",
+    )
+
+    assert result["is_valid"] is False
+    assert any("no plots" in error for error in result["errors"])

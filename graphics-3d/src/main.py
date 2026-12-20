@@ -31,9 +31,11 @@ def generate_land_model(input_filename, output_filename=None):
 
     print(f"Land ID: {land['land_id']}")
     print(f"Land Name: {land['name']}")
-    print(f"Area: {land['area']} square metres")
-    print(f"Perimeter: {land['perimeter']} metres")
-    print(f"Boundary: {land['bounds']}")
+    has_layout = bool(land["plots"] or land["road"])
+    polygon = land["layout_polygon"] if has_layout else land["polygon"]
+    print(f"Area: {polygon.area} square metres")
+    print(f"Perimeter: {polygon.length} metres")
+    print(f"Boundary: {polygon.bounds}")
 
     # Check expected area and perimeter if provided
     if "expected_area" in land:
@@ -43,10 +45,9 @@ def generate_land_model(input_filename, output_filename=None):
         assert abs(land["perimeter"] - land["expected_perimeter"]) < 0.001
 
     # Generate 3D model
-    has_layout = bool(land["plots"] or land["road"])
     if has_layout:
         scene = create_layout_scene(
-            land["polygon"],
+            polygon,
             land["plots"],
             land["road"],
             land["common_areas"],
@@ -85,7 +86,7 @@ def generate_land_model(input_filename, output_filename=None):
     return output_file
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser(description="Generate a 3D land model.")
     parser.add_argument(
         "--input-json",
@@ -96,5 +97,9 @@ if __name__ == "__main__":
         "--output-glb",
         help="Output GLB path (defaults to the output directory).",
     )
-    arguments = parser.parse_args()
-    generate_land_model(arguments.input_json, arguments.output_glb)
+    arguments = parser.parse_args(argv)
+    return generate_land_model(arguments.input_json, arguments.output_glb)
+
+
+if __name__ == "__main__":
+    main()
