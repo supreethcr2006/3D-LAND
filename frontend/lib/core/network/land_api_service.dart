@@ -1,8 +1,6 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
 class LandApiException implements Exception {
@@ -52,10 +50,9 @@ class LandPlanningRequirements {
     'preferred_orientation': preferredOrientation,
     'extrusion_height': extrusionHeight,
     'planning_area': planningArea,
-    if (buildingHeight != null) 'building_height': buildingHeight!,
-    if (requestedPlotCount != null) 'requested_plot_count': requestedPlotCount!,
-    if (landType != null && landType!.trim().isNotEmpty)
-      'land_type': landType!,
+    if (buildingHeight case final height?) 'building_height': height,
+    if (requestedPlotCount case final count?) 'requested_plot_count': count,
+    if (landType != null && landType!.trim().isNotEmpty) 'land_type': landType!,
     if (governmentRuleSet != null && governmentRuleSet!.trim().isNotEmpty)
       'government_rule_set': governmentRuleSet!,
   };
@@ -69,6 +66,7 @@ class LandGenerationResult {
     required this.landId,
     required this.name,
     required this.modelDownloadUrl,
+    required this.classification,
     this.layout,
   });
 
@@ -78,6 +76,7 @@ class LandGenerationResult {
   final String landId;
   final String name;
   final String modelDownloadUrl;
+  final Map<String, dynamic> classification;
   final Map<String, dynamic>? layout;
 
   List<Map<String, dynamic>> get plots => _mapList(layout?['plots']);
@@ -104,6 +103,7 @@ class LandGenerationResult {
         json['model_download_url'],
         'model_download_url',
       ),
+      classification: _requiredMap(json['classification'], 'classification'),
       layout: layoutValue is Map
           ? Map<String, dynamic>.from(layoutValue)
           : null,
@@ -282,4 +282,9 @@ List<Map<String, dynamic>> _mapList(Object? value) {
 
 Map<String, dynamic>? _mapValue(Object? value) {
   return value is Map ? Map<String, dynamic>.from(value) : null;
+}
+
+Map<String, dynamic> _requiredMap(Object? value, String field) {
+  if (value is Map) return Map<String, dynamic>.from(value);
+  throw FormatException('Missing or invalid "$field".');
 }

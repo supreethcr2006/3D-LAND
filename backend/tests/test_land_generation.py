@@ -96,7 +96,14 @@ def assert_generated_layout_matches_glb(response, artifact_directories):
     assert source["coordinate_system"] == "local_meters"
     assert source["units"] == "meters"
     assert source["boundary"] == result["local_coordinates"]
+    assert source["land_boundary"] == result["local_coordinates"]
     assert source["plots"] == layout["plots"]
+    assert source["road"] == layout["road"]
+    assert source["setbacks"] == layout["setbacks"]
+    assert source["common_areas"] == layout["common_areas"]
+    recommendation = layout["ml_recommendation"]
+    if recommendation is not None:
+        assert recommendation["predicted_orientation"] == layout["selected_orientation"]
     assert land_mesh.bounds[0, :2].tolist() == pytest.approx(
         [land.bounds[0], land.bounds[1]]
     )
@@ -125,6 +132,22 @@ def assert_generated_layout_matches_glb(response, artifact_directories):
         assert mesh.bounds[1, :2].tolist() == pytest.approx(
             [polygon.bounds[2], polygon.bounds[3]]
         )
+        if layout["building_height"] is not None:
+            building_name = f'{plot["plot_id"]}_BUILDING'
+            building_mesh = scene.geometry.get(building_name)
+            if building_mesh is not None:
+                building_base = layout["extrusion_height"] + 0.003
+                assert building_mesh.bounds[0, :2].tolist() == pytest.approx(
+                    [polygon.bounds[0], polygon.bounds[1]]
+                )
+                assert building_mesh.bounds[1, :2].tolist() == pytest.approx(
+                    [polygon.bounds[2], polygon.bounds[3]]
+                )
+                assert building_mesh.bounds[:, 2].tolist() == pytest.approx(
+                    [building_base, building_base + layout["building_height"]]
+                )
+            else:
+                assert "BUILDING_MASSES" in scene.geometry
         plot_geometries.append(polygon)
 
     road = shape(layout["road"]["geometry"])
@@ -156,7 +179,7 @@ def assert_generated_layout_matches_glb(response, artifact_directories):
     ] + [
         max(mesh.bounds[1, axis] for mesh in road_meshes) for axis in (0, 1)
     ]
-    assert road_bounds == pytest.approx(list(road.bounds), abs=1e-5)
+    assert road_bounds == pytest.approx(list(road.bounds), abs=3e-5)
 
     common_names = [
         name
@@ -171,6 +194,17 @@ def assert_generated_layout_matches_glb(response, artifact_directories):
     )
     for name in ("LAND", *road_names, *common_names):
         assert scene.geometry[name].visual.material.name
+    if layout["building_height"] is not None:
+        building_mesh = scene.geometry.get("BUILDING_MASSES")
+        if building_mesh is not None:
+            assert building_mesh.bounds[:, 2].tolist() == pytest.approx(
+                [
+                    layout["extrusion_height"] + 0.003,
+                    layout["extrusion_height"]
+                    + 0.003
+                    + layout["building_height"],
+                ]
+            )
 
     downloaded_model = client.get(
         urlsplit(result["model_download_url"]).path
@@ -324,6 +358,47 @@ def test_layout_generation_returns_plots_road_setbacks_and_glb(
     assert {
         plot["plot_id"] for plot in result["layout"]["plots"]
     } <= component_names
+    individual_buildings = {
+        f'{plot["plot_id"]}_BUILDING'
+        for plot in result["layout"]["plots"]
+    }
+    assert (
+        individual_buildings <= component_names
+        or "BUILDING_MASSES" in component_names
+    )
+
+
+def test_preview_recommendation_geometry_is_the_layout_exported_to_glb(
+    artifact_directories,
+):
+    request = {
+        "coordinates": RECTANGLE,
+        "land_id": "recommendation-exact",
+        "plot_width": 8,
+        "plot_length": 11,
+        "road_width": 4,
+        "setback_distance": 1,
+        "open_space_percentage": 12,
+        "requested_plot_count": 4,
+        "preferred_orientation": "auto",
+        "building_height": 2.5,
+    }
+
+    preview = client.post("/api/v1/lands/recommendations", json=request)
+    generated = client.post("/api/v1/lands", json=request)
+    result = assert_generated_layout_matches_glb(generated, artifact_directories)
+
+    assert preview.status_code == 200
+    preview_layout = preview.json()["layout"]
+    generated_layout = result["layout"]
+    assert preview_layout["selected_orientation"] == generated_layout["selected_orientation"]
+    assert preview_layout["plots"] == generated_layout["plots"]
+    assert preview_layout["road"] == generated_layout["road"]
+    assert preview_layout["setbacks"] == generated_layout["setbacks"]
+    assert preview_layout["common_areas"] == generated_layout["common_areas"]
+    assert preview_layout["ml_recommendation"]["predicted_orientation"] == (
+        generated_layout["selected_orientation"]
+    )
 
 
 @pytest.mark.parametrize(

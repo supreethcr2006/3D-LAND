@@ -80,27 +80,28 @@ class _LandModelViewerState extends State<LandModelViewer> {
           .clamp((bounds[3] - bounds[1]).abs(), double.infinity)
           .toDouble();
       final distance = (modelSize * 1.8).clamp(10.0, 100000.0).toDouble();
+      final target = localMetresToGltfCoordinates(centerX, centerY, 0);
       final camera = three.PerspectiveCamera(
         45,
         _threeJs.width / _threeJs.height,
         0.1,
         distance * 100,
       );
-      camera.up.setValues(0, 0, 1);
+      camera.up.setValues(0, 1, 0);
       camera.position.setValues(
-        centerX + distance,
-        centerY - distance,
-        distance,
+        target[0] + distance,
+        target[1] + distance,
+        target[2] - distance,
       );
-      camera.lookAt(three.Vector3(centerX, centerY, 0));
+      camera.lookAt(three.Vector3(target[0], target[1], target[2]));
 
       final scene = three.Scene();
       scene.add(three.AmbientLight(0xffffff, 0.7));
       final keyLight = three.DirectionalLight(0xffffff, 0.9);
       keyLight.position.setValues(
-        centerX + distance,
-        centerY - distance,
-        distance * 2,
+        target[0] + distance,
+        target[1] + distance * 2,
+        target[2] - distance,
       );
       scene.add(keyLight);
       scene.add(gltf.scene);
@@ -110,7 +111,7 @@ class _LandModelViewerState extends State<LandModelViewer> {
       _sceneReady = true;
       _updatePlotHighlight();
       _controls = three.OrbitControls(camera, _threeJs.globalKey)
-        ..target.setValues(centerX, centerY, 0)
+        ..target.setValues(target[0], target[1], target[2])
         ..minDistance = modelSize * 1.2
         ..maxDistance = modelSize * 12
         ..enableDamping = true
@@ -147,12 +148,14 @@ class _LandModelViewerState extends State<LandModelViewer> {
     if (boundary == null || boundary.length < 3) return;
     final geometry = three.BufferGeometry()
       ..setFromPoints(
-        boundary
-            .map(
-              (point) =>
-                  three.Vector3(point[0], point[1], widget.highlightHeight),
-            )
-            .toList(),
+        boundary.map((point) {
+          final coordinates = localMetresToGltfCoordinates(
+            point[0],
+            point[1],
+            widget.highlightHeight,
+          );
+          return three.Vector3(coordinates[0], coordinates[1], coordinates[2]);
+        }).toList(),
       );
     final material = three.LineBasicMaterial.fromMap({
       'color': 0xff20b486,
@@ -266,3 +269,6 @@ class _LandModelViewerState extends State<LandModelViewer> {
     );
   }
 }
+
+List<double> localMetresToGltfCoordinates(double x, double y, double height) =>
+    [x, height, -y];

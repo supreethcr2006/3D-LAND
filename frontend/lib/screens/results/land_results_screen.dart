@@ -88,6 +88,8 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
       setbackDistance: values[3]!,
       openSpacePercentage: values[4]!,
       preferredOrientation: _orientation,
+      extrusionHeight: _requirements.extrusionHeight,
+      buildingHeight: _requirements.buildingHeight,
       requestedPlotCount: _requirements.requestedPlotCount,
       landType: _requirements.landType,
       governmentRuleSet: _requirements.governmentRuleSet,
@@ -165,23 +167,18 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
                 '${_result.layout!['requested_plot_count']}',
               ),
             if (_result.layout?['land_type'] != null)
-              _measurementCard(
-                'Land type',
-                '${_result.layout!['land_type']}',
-              ),
+              _measurementCard('Land type', '${_result.layout!['land_type']}'),
             if (_result.layout?['government_rule_set'] != null)
               _measurementCard(
                 'Government rule set',
                 '${_result.layout!['government_rule_set']}',
               ),
+            _classificationCard(_result.classification),
             if (recommendation is Map)
-              _recommendationCard(
-                Map<String, dynamic>.from(recommendation),
-              ),
+              _recommendationCard(Map<String, dynamic>.from(recommendation)),
+            _layoutComparisonCard(),
             if (ruleValidation is Map)
-              _governmentRuleCard(
-                Map<String, dynamic>.from(ruleValidation),
-              ),
+              _governmentRuleCard(Map<String, dynamic>.from(ruleValidation)),
             if (layoutWarnings is List &&
                 layoutWarnings.whereType<String>().isNotEmpty)
               _warningsCard(layoutWarnings.whereType<String>().toList()),
@@ -438,6 +435,21 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
               'Legacy baseline: ${recommendation['baseline_orientation'] ?? 'Unavailable'}'
               ' · utility ${_formatNumber(recommendation['baseline_score'])}',
             ),
+            Text(
+              'Ranking method: ${recommendation['method'] ?? 'Unavailable'}',
+              style: const TextStyle(
+                color: AppTheme.secondaryColor,
+                fontSize: 12,
+              ),
+            ),
+            if (recommendation['training_status'] is String)
+              Text(
+                'Training status: ${recommendation['training_status']}',
+                style: const TextStyle(
+                  color: AppTheme.secondaryColor,
+                  fontSize: 12,
+                ),
+              ),
             if (recommendation['fallback_reason'] is String)
               Padding(
                 padding: const EdgeInsets.only(top: 6),
@@ -453,8 +465,181 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
               const Divider(),
               ...candidateRows,
             ],
+            if (recommendation['training_limitations'] is String)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  recommendation['training_limitations'] as String,
+                  style: const TextStyle(
+                    color: AppTheme.secondaryColor,
+                    fontSize: 11,
+                  ),
+                ),
+              )
+            else if (recommendation['score_explanation'] is String)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  recommendation['score_explanation'] as String,
+                  style: const TextStyle(
+                    color: AppTheme.secondaryColor,
+                    fontSize: 11,
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _classificationCard(Map<String, dynamic> classification) {
+    final classifications = classification['classifications'];
+    final explanations = classification['explanations'];
+    final features = classification['features'];
+    final tags = classifications is List
+        ? classifications.whereType<String>().toList()
+        : <String>[];
+    final explanationRows = <Widget>[];
+    if (explanations is Map) {
+      for (final tag in tags) {
+        final explanation = explanations[tag];
+        if (explanation is String) {
+          explanationRows.add(
+            Padding(
+              padding: const EdgeInsets.only(top: 5),
+              child: Text(
+                '${tag.replaceAll('_', ' ')}: $explanation',
+                style: const TextStyle(
+                  color: AppTheme.secondaryColor,
+                  fontSize: 12,
+                ),
+              ),
+            ),
+          );
+        }
+      }
+    }
+
+    final featureMap = features is Map
+        ? Map<String, dynamic>.from(features)
+        : <String, dynamic>{};
+    return Card(
+      color: AppTheme.surfaceColor,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
             const Text(
-              'Utility ranking is a transparent heuristic, not a trained model or approval.',
+              'Land classification',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+            if (tags.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: tags
+                    .map(
+                      (tag) => Chip(
+                        label: Text(tag.replaceAll('_', ' ')),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    )
+                    .toList(),
+              ),
+            ],
+            Text(
+              'Aspect ratio: ${_formatNumber(featureMap['aspect_ratio'])}'
+              ' · compactness: ${_formatNumber(featureMap['compactness'])}'
+              ' · concavity: ${_formatNumber(featureMap['concavity_ratio'])}',
+              style: const TextStyle(fontSize: 12),
+            ),
+            if (explanationRows.isNotEmpty) ...[
+              const Divider(),
+              ...explanationRows,
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _layoutComparisonCard() {
+    final optimization = _result.layout?['optimization_metrics'];
+    if (optimization is! Map) return const SizedBox.shrink();
+    final normal = optimization['normal_candidate_metrics'];
+    final rotated = optimization['rotated_candidate_metrics'];
+    if (normal is! Map && rotated is! Map) return const SizedBox.shrink();
+    final selected =
+        (_result.layout?['selected_orientation'] ??
+                optimization['selected_orientation'])
+            ?.toString();
+
+    Widget candidate(String orientation, Object? value) {
+      if (value is! Map) return const SizedBox.shrink();
+      final isSelected = selected == orientation;
+      final errors = value['errors'];
+      return Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '$orientation${isSelected ? ' · selected for 3D' : ''}',
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            Text(
+              '${value['total_plots'] ?? 0} plots'
+              ' · ${_formatNumber(value['total_plot_area'])} m² plot area'
+              ' · ${_formatNumber(value['buildable_utilization_percentage'])}% buildable utilization',
+              style: const TextStyle(fontSize: 12),
+            ),
+            Text(
+              'Road: ${_formatNumber(value['road_area'])} m²'
+              ' · open space: ${_formatNumber(value['achieved_open_space_percentage'])}%',
+              style: const TextStyle(fontSize: 12),
+            ),
+            Text(
+              value['is_valid'] == true
+                  ? 'Passed geometry and planning validation'
+                  : 'Failed validation',
+              style: TextStyle(
+                color: value['is_valid'] == true
+                    ? AppTheme.primaryColor
+                    : AppTheme.errorColor,
+                fontSize: 12,
+              ),
+            ),
+            if (errors is List)
+              ...errors.whereType<String>().map(
+                (error) => Text(
+                  error,
+                  style: TextStyle(color: AppTheme.errorColor, fontSize: 11),
+                ),
+              ),
+          ],
+        ),
+      );
+    }
+
+    return Card(
+      color: AppTheme.surfaceColor,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Layout alternative comparison',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+            candidate('normal', normal),
+            candidate('rotated', rotated),
+            const SizedBox(height: 6),
+            const Text(
+              'Only independently validated alternatives are eligible for recommendation. The selected alternative is the geometry exported to the GLB.',
               style: TextStyle(color: AppTheme.secondaryColor, fontSize: 11),
             ),
           ],

@@ -20,11 +20,19 @@ The client uses these existing routes:
   closed boundary ring; it is still validated by the backend CSV parser.
 - The generation response contains backend `area`, `perimeter`,
   `local_coordinates`, `land_id`, `name`, `model_download_url`, and `layout`.
-  Layout output includes actual plots and their boundaries/dimensions/areas,
-  roads, common areas and setbacks when the backend returns them.
+  It also contains geometry-derived land `classification` metrics and
+  explanations. Layout output includes actual plot boundaries, dimensions and
+  areas; roads, common areas and setbacks; orientation candidates and their
+  validation/area metrics; and the selected recommendation when available.
+- The result screen displays the returned classification, candidate comparison,
+  planning-rule validation, and recommendation provenance. A trained ranker
+  explicitly identifies its synthetic training objective and limitations;
+  heuristic fallback scores are not described as model predictions.
 - `GET {model_download_url}` downloads the GLB. The Flutter app reads the URL
   from the response, validates the binary GLB signature, then renders those
-  bytes in the 3D view.
+  bytes in the 3D view. Plot selection overlays use the same local-metre to
+  GLB Y-up conversion as the exported model, so outlines align with plot
+  surfaces.
 
 The full source contract, including error statuses, is in
 [`../docs/API_CONTRACT.md`](../docs/API_CONTRACT.md).

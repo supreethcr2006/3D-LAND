@@ -44,6 +44,11 @@ void main() {
             'name': 'Test Land',
             'model_download_url':
                 'http://127.0.0.1:8000/api/v1/lands/land-abc/model',
+            'classification': {
+              'classifications': ['rectangular'],
+              'explanations': {'rectangular': 'Four-sided boundary.'},
+              'features': {'area': 250, 'aspect_ratio': 1.5},
+            },
             'layout': {
               'total_plots': 1,
               'plots': [
@@ -87,6 +92,8 @@ void main() {
 
       expect(result.area, 250);
       expect(result.perimeter, 65);
+      expect(result.classification['classifications'], ['rectangular']);
+      expect(result.classification['features']['aspect_ratio'], 1.5);
       expect(result.totalPlots, 1);
       expect(result.plots.single['plot_id'], 'PLOT_001');
       expect(result.modelDownloadUrl, contains('/land-abc/model'));
@@ -122,6 +129,48 @@ void main() {
           (error) => error.message,
           'message',
           contains('invalid boundary'),
+        ),
+      ),
+    );
+  });
+
+  test('rejects generation responses missing land classification', () async {
+    final service = LandApiService(
+      client: MockClient(
+        (_) async => http.Response(
+          jsonEncode({
+            'area': 250,
+            'perimeter': 65,
+            'local_coordinates': [
+              [0, 0],
+              [20, 0],
+              [0, 0],
+            ],
+            'land_id': 'land-abc',
+            'name': 'Test Land',
+            'model_download_url':
+                'http://127.0.0.1:8000/api/v1/lands/land-abc/model',
+          }),
+          200,
+        ),
+      ),
+      baseUri: baseUri,
+    );
+
+    await expectLater(
+      service.createLand(
+        coordinates: const [],
+        name: 'Test',
+        requirements: const LandPlanningRequirements(
+          plotWidth: 10,
+          plotLength: 10,
+        ),
+      ),
+      throwsA(
+        isA<LandApiException>().having(
+          (error) => error.message,
+          'message',
+          contains('classification'),
         ),
       ),
     );
