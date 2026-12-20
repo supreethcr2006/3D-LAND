@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>LANDGEN Viewer Integration Tests</title>
+    <style>
+      body { background: #101827; color: #e5e7eb; font: 14px/1.5 "Segoe UI", Arial, sans-serif; margin: 24px; }
+      h1 { font-size: 19px; }
+      #result { white-space: pre-wrap; }
+      .pass { color: #86efac; }
+      .fail { color: #fca5a5; }
+      iframe { border: 1px solid #475569; height: 520px; margin-top: 16px; width: 100%; }
+    </style>
+    <script type="module" src="./test-runner.js?v=6"></script>
+  </head>
+  <body>
+    <h1>LANDGEN viewer browser integration tests</h1>
+    <p>Provide a test GLB using <code>?model=../path/layout.glb</code>.</p>
+    <pre id="result">Waiting for the viewer…</pre>
+    <iframe id="viewer" title="Viewer under test"></iframe>
+  </body>
+</html>

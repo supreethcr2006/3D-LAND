@@ -160,10 +160,11 @@ properties retain deterministic defaults.
 }
 ```
 
-Image textures are not currently supported: generated meshes use face/vertex
-colours, and adding texture coordinates and image embedding is not practical
-without changing that established mesh/export path. PBR materials and vertex
-colours are embedded in GLB without adding dependencies.
+Optional local image textures can be configured per material category. Pillow
+is only required when a texture is used; existing colour-only layouts do not
+need it. Texture UVs, PBR properties, and embedded image data are retained in
+GLB exports. See [Image textures](#image-textures) for the exact fields and
+path rules.
 
 Road centerline example:
 
@@ -308,8 +309,8 @@ conversion and category PBR materials, then reloads it with Trimesh to verify
 that scene object names/count and per-object placement and bounds were
 preserved. The finished file replaces the destination only after these checks
 pass; failures include the destination path and leave no partial export.
-Vertex colours remain embedded alongside PBR materials. No image texture
-features are added.
+Vertex colours remain embedded alongside PBR materials and optional embedded
+image textures.
 
 The export workflow is tested for:
 
@@ -320,7 +321,93 @@ The export workflow is tested for:
 - Buildings, floor slabs, roofs, roads, terrain and shared areas.
 - Large layouts, successful output-path creation, and clear failure handling.
 
-The generated models can be inspected using web-based 3D viewers such as [3DViewer](https://3dviewer.net/).
+The standalone interactive viewer included with this module can load any
+self-contained GLB, inspect selectable layout objects, and interactively frame
+the scene. It uses Three.js ES modules from jsDelivr and therefore needs an
+internet connection to load the viewer libraries.
+
+From the `graphics-3d` directory, start a local static server:
+
+```powershell
+python -m http.server 8000
+```
+
+Open `http://localhost:8000/viewer/`, then choose or drop a `.glb` file. A
+same-origin model can also be opened directly, for example
+`http://localhost:8000/viewer/?model=../output/layout.glb`. The viewer accepts
+GLB files with embedded resources; standalone `.gltf` files that depend on
+external assets are not supported.
+
+Mouse and keyboard controls:
+
+| Action | Control |
+|---|---|
+| Rotate | Left-drag |
+| Pan | Right-drag |
+| Zoom | Mouse wheel, `+` / `−` buttons |
+| Reset | Reset view button or `R` |
+| Top / front / side / isometric | View buttons or `T` / `F` / `S` / `I` |
+| Perspective / orthographic | Projection button or `P` |
+| Clear selection | Clear selection button or `Esc` |
+
+Select a plot, building, road, or shared area by clicking it in the viewport
+or using the object list. Selection highlights only the loaded viewer copy;
+the GLB data is not changed. The inspector displays metadata present in GLB
+extras. It calculates bounding dimensions from the loaded mesh, but does not
+invent missing IDs, floor values, elevations, or areas. Plot association lists
+are derived from building `plot_id` metadata. Building roof/slab components
+are not separate selectable building records.
+
+The browser integration test harness exercises loading, camera presets, zoom,
+left-drag rotation, right-drag panning, reset, projection switching, object
+selection, and displayed metadata. Serve the module as above, then open
+`http://localhost:8000/viewer/tests.html?model=../output/layout.glb`.
+The harness reports which checks passed for the supplied GLB; tests for roads,
+shared areas, and multi-floor metadata run when those objects exist in it.
+
+### Image textures
+
+Install the optional image decoder only when using textures:
+
+```powershell
+pip install -r requirements-textures.txt
+```
+
+Set `texture` under a supported category in `render_materials`. Paths are
+resolved relative to the input layout JSON file; absolute paths are also
+accepted. The image is validated and embedded into the GLB, so viewers do not
+need access to the original texture file. Supported formats are PNG, JPEG, and
+WebP. Missing files, invalid images, and unsupported formats are rejected.
+`uv_scale` is optional and accepts a positive number or `[u, v]` pair of
+positive numbers, interpreted as texture repeats per metre. The mapping is a
+continuous projection per mesh, which avoids splitting mesh vertices and
+preserves watertight topology; complex shapes may show projection distortion.
+
+When a texture is configured, its image supplies the surface appearance.
+Optional category `color` acts as a tint; without it, the texture is untinted.
+When no texture is configured, the existing vertex-colour and PBR fallback is
+unchanged. The export path retains the image, UV coordinates, texture sampler,
+PBR roughness/metallic values, and `COLOR_0` data.
+
+Example (paths relative to the JSON file):
+
+```json
+{
+  "render_materials": {
+    "building": {
+      "texture": "textures/facade.png",
+      "uv_scale": [0.5, 0.5],
+      "roughness": 0.82,
+      "metallic": 0.0
+    },
+    "road": {
+      "texture": "textures/asphalt.jpg",
+      "uv_scale": 1.0,
+      "color": [230, 230, 230, 255]
+    }
+  }
+}
+```
 
 ### Camera and Blender inspection
 
@@ -340,8 +427,9 @@ blender --background --python .\src\blender_inspect.py -- `
 The workflow writes `landgen_top.png`, `landgen_isometric.png`,
 `landgen_side.png`, and `landgen_inspection.blend` to the chosen directory.
 The saved Blender project opens with the isometric camera active; select one
-of the `LANDGEN_CAMERA_*` cameras to inspect another view. This is a
-render-and-inspect workflow, not an interactive control system in the GLB.
+of the `LANDGEN_CAMERA_*` cameras to inspect another view. This remains a
+separate offline render workflow; the web viewer provides the interactive
+controls.
 The standard-library `get_scene_inspection_views(scene)` helper provides
 orthographic camera poses framed from the complete scene bounds for use by
 other renderers.

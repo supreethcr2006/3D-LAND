@@ -46,8 +46,8 @@ PBR_MATERIAL_DEFAULTS = {
 }
 
 
-def parse_render_materials(materials):
-    """Validate optional per-category rendering colours and PBR properties."""
+def parse_render_materials(materials, base_directory=None):
+    """Validate per-category rendering colours, PBR properties, and textures."""
     if materials is None:
         materials = {}
     if not isinstance(materials, dict):
@@ -56,7 +56,9 @@ def parse_render_materials(materials):
     parsed = {}
     for category, settings in materials.items():
         if category not in PBR_MATERIAL_DEFAULTS:
-            raise ValueError(f"Unsupported render material category: {category}")
+            raise ValueError(
+                f"Unsupported render material category: {category}"
+            )
         if not isinstance(settings, dict):
             raise ValueError(
                 f"render_materials.{category} must be an object"
@@ -98,7 +100,97 @@ def parse_render_materials(materials):
                 )
             material[property_name] = float(value)
 
-        unsupported = set(settings) - {"color", "roughness", "metallic"}
+        texture = settings.get("texture")
+        if texture is not None:
+            if not isinstance(texture, str) or not texture.strip():
+                raise ValueError(
+                    f"render_materials.{category}.texture must be a "
+                    "non-empty path"
+                )
+            texture_path = Path(texture).expanduser()
+            if not texture_path.is_absolute():
+                texture_path = Path(base_directory or Path.cwd()) / texture_path
+            try:
+                texture_path = texture_path.resolve(strict=True)
+            except OSError as error:
+                raise ValueError(
+                    f"Texture file for render_materials.{category} "
+                    "does not exist: "
+                    f"{texture_path}"
+                ) from error
+            if not texture_path.is_file():
+                raise ValueError(
+                    f"Texture file for render_materials.{category} is not a file: "
+                    f"{texture_path}"
+                )
+            if texture_path.suffix.lower() not in {
+                ".png",
+                ".jpg",
+                ".jpeg",
+                ".webp",
+            }:
+                raise ValueError(
+                    f"Unsupported texture format for "
+                    f"render_materials.{category}: "
+                    f"{texture_path.suffix}"
+                )
+            try:
+                from PIL import Image
+            except ImportError as error:
+                raise RuntimeError(
+                    "Image textures require Pillow; install "
+                    "graphics-3d/requirements-textures.txt"
+                ) from error
+            try:
+                with Image.open(texture_path) as image:
+                    if image.format not in {"PNG", "JPEG", "WEBP"}:
+                        raise ValueError(
+                            f"Unsupported image data for render_materials."
+                            f"{category}.texture"
+                        )
+                    image.verify()
+                with Image.open(texture_path) as image:
+                    image.load()
+            except (OSError, ValueError) as error:
+                raise ValueError(
+                    f"Invalid texture image for render_materials.{category}: "
+                    f"{texture_path}"
+                ) from error
+            material["texture"] = str(texture_path)
+
+            uv_scale = settings.get("uv_scale", 1.0)
+            if isinstance(uv_scale, (int, float)) and not isinstance(
+                uv_scale, bool
+            ):
+                uv_scale = [uv_scale, uv_scale]
+            if (
+                not isinstance(uv_scale, (list, tuple))
+                or len(uv_scale) != 2
+                or any(
+                    not isinstance(value, (int, float))
+                    or isinstance(value, bool)
+                    or not math.isfinite(value)
+                    or value <= 0
+                    for value in uv_scale
+                )
+            ):
+                raise ValueError(
+                    f"render_materials.{category}.uv_scale must be a positive "
+                    "number or two positive numbers"
+                )
+            material["uv_scale"] = [float(value) for value in uv_scale]
+        elif "uv_scale" in settings:
+            raise ValueError(
+                f"render_materials.{category}.uv_scale requires a texture"
+            )
+
+        unsupported = set(settings) - {
+            "color",
+            "roughness",
+            "metallic",
+            "texture",
+            "uv_scale",
+        }
         if unsupported:
             field_name = sorted(unsupported)[0]
             raise ValueError(
@@ -355,6 +447,75 @@ def drape_mesh_to_terrain(mesh, terrain):
     return mesh
 
 
+def apply_render_texture(mesh, settings, category, image_cache):
+    """Apply a repeating, watertight-compatible UV projection to one mesh."""
+    from PIL import Image
+    from trimesh.visual.material import PBRMaterial
+    from trimesh.visual.texture import TextureVisuals
+
+    texture_path = settings["texture"]
+    image = image_cache.get(texture_path)
+    if image is None:
+        with Image.open(texture_path) as source_image:
+            image = source_image.convert("RGBA")
+        image_cache[texture_path] = image
+
+    normals = np.asarray(mesh.face_normals, dtype=float)
+    if len(normals) == 0:
+        raise ValueError(f"Cannot texture a mesh without faces: {category}")
+
+    sample_count = min(len(normals), 512)
+    sample_indices = np.linspace(
+        0, len(normals) - 1, num=sample_count, dtype=int
+    )
+    sampled_normals = normals[sample_indices]
+    random = np.random.default_rng(2023)
+    candidates = random.normal(size=(256, 3))
+    candidates /= np.linalg.norm(candidates, axis=1)[:, None]
+    candidate_scores = np.min(
+        np.abs(sampled_normals @ candidates.T), axis=0
+    )
+
+    projection_direction = None
+    for candidate_index in np.argsort(candidate_scores)[::-1]:
+        candidate = candidates[candidate_index]
+        if np.min(np.abs(normals @ candidate)) > 1e-7:
+            projection_direction = candidate
+            break
+    if projection_direction is None:
+        raise ValueError(
+            f"Could not generate non-degenerate texture UVs for {category}"
+        )
+
+    reference_axis = np.array([1.0, 0.0, 0.0])
+    if abs(np.dot(reference_axis, projection_direction)) > 0.9:
+        reference_axis = np.array([0.0, 1.0, 0.0])
+    u_axis = np.cross(projection_direction, reference_axis)
+    u_axis /= np.linalg.norm(u_axis)
+    v_axis = np.cross(projection_direction, u_axis)
+    centered_vertices = mesh.vertices - mesh.vertices.mean(axis=0)
+    uv_scale = np.asarray(settings["uv_scale"], dtype=float)
+    uv = np.column_stack(
+        (centered_vertices @ u_axis, centered_vertices @ v_axis)
+    ) * uv_scale
+
+    tint = np.asarray(
+        settings.get("color", [255, 255, 255, 255]), dtype=np.uint8
+    )
+    visual = TextureVisuals(
+        uv=uv,
+        material=PBRMaterial(
+            name=f"LANDGEN_TEXTURE_{category}",
+            baseColorFactor=[255, 255, 255, 255],
+            metallicFactor=float(settings["metallic"]),
+            roughnessFactor=float(settings["roughness"]),
+            baseColorTexture=image,
+        ),
+    )
+    visual.vertex_attributes["color"] = np.tile(tint, (len(mesh.vertices), 1))
+    mesh.visual = visual
+
+
 def load_layout_data(file_path):
     """Load and validate existing and backend-generated layout JSON."""
     with open(file_path, "r", encoding="utf-8-sig") as file:
@@ -367,7 +528,8 @@ def load_layout_data(file_path):
     if not isinstance(data.get("plots"), list):
         raise ValueError("Plots must be provided as a list")
     data["render_materials"] = parse_render_materials(
-        data.get("render_materials")
+        data.get("render_materials"),
+        base_directory=Path(file_path).resolve().parent,
     )
 
     for plot in data["plots"]:
@@ -1113,6 +1275,15 @@ def create_building_mesh(building):
     result.metadata["base_elevation"] = building["base_elevation"]
     result.metadata["top_color"] = color
     result.metadata["units"] = "meters"
+    result.metadata["roof_type"] = building.get("roof_type", "flat")
+    bounds = polygon.bounds
+    result.metadata["footprint_bounds"] = [
+        float(value) for value in bounds
+    ]
+    result.metadata["footprint_dimensions"] = [
+        float(bounds[2] - bounds[0]),
+        float(bounds[3] - bounds[1]),
+    ]
     if "floor_count" in building:
         result.metadata["floor_count"] = building["floor_count"]
         result.metadata["floor_height"] = building["floor_height"]
@@ -1770,6 +1941,16 @@ def generate_3d_layout(layout_data):
         color = plot.get("color", [65, 150, 75, 255])
 
         mesh = create_colored_mesh(polygon, height, color)
+        mesh.metadata.update(
+            {
+                "plot_id": plot_id,
+                "area": float(polygon.area),
+                "height": float(height),
+                "boundary": [
+                    [float(x), float(y)] for x, y in polygon.exterior.coords
+                ],
+            }
+        )
         scene.add_geometry(mesh, geom_name=plot_id)
 
         boundary = create_plot_boundary(polygon, height)
@@ -1826,6 +2007,13 @@ def generate_3d_layout(layout_data):
             if geometry_name != "LAND_TERRAIN":
                 drape_mesh_to_terrain(mesh, terrain)
 
+    texture_image_cache = {}
+    for mesh in scene.geometry.values():
+        category = mesh.metadata.get("material_category")
+        settings = material_settings.get(category, {})
+        if settings.get("texture"):
+            apply_render_texture(mesh, settings, category, texture_image_cache)
+
     return scene
 
 
@@ -1866,6 +2054,56 @@ def add_glb_pbr_material(glb_file, mesh_categories=None, render_materials=None):
     for gltf_mesh in gltf.get("meshes", []):
         mesh_name = gltf_mesh.get("name", "")
         category = mesh_categories.get(mesh_name)
+        extras = gltf_mesh.setdefault("extras", {})
+        material_type = extras.get("material_type")
+        inspection = None
+        if material_type == "plot_surface":
+            inspection = {
+                "kind": "plot",
+                "id": extras.get("plot_id", mesh_name),
+                "area_m2": extras.get("area"),
+                "height_m": extras.get("height"),
+                "boundary": extras.get("boundary"),
+            }
+        elif material_type == "building":
+            inspection = {
+                "kind": "building",
+                "id": extras.get("building_id", mesh_name),
+                "plot_id": extras.get("plot_id"),
+                "height_m": extras.get("height"),
+                "base_elevation_m": extras.get("base_elevation"),
+                "floor_count": extras.get("floor_count"),
+                "floor_height_m": extras.get("floor_height"),
+                "roof_type": extras.get("roof_type"),
+                "footprint_dimensions_m": extras.get(
+                    "footprint_dimensions"
+                ),
+            }
+        elif material_type == "asphalt":
+            inspection = {
+                "kind": "road",
+                "ids": extras.get("road_ids", []),
+                "elevation_m": extras.get("elevation"),
+                "height_m": extras.get("height"),
+            }
+        elif material_type in {
+            "park",
+            "garden",
+            "common_area",
+            "community_area",
+            "shared_area",
+        }:
+            inspection = {
+                "kind": "shared_area",
+                "id": extras.get("area_id", mesh_name),
+                "category": material_type,
+            }
+        if inspection is not None:
+            gltf_mesh["extras"]["landgenInspection"] = {
+                key: value
+                for key, value in inspection.items()
+                if value is not None
+            }
         if category is None and "_BOUNDARY" in mesh_name:
             category = "plot"
         if category not in PBR_MATERIAL_DEFAULTS:
@@ -1874,15 +2112,37 @@ def add_glb_pbr_material(glb_file, mesh_categories=None, render_materials=None):
         if category not in material_indices:
             settings = dict(PBR_MATERIAL_DEFAULTS[category])
             settings.update(render_materials.get(category, {}))
+            base_color_texture = None
+            if settings.get("texture"):
+                for primitive in gltf_mesh.get("primitives", []):
+                    source_index = primitive.get("material")
+                    if source_index is None or source_index >= len(materials):
+                        continue
+                    source_material = materials[source_index]
+                    source_pbr = source_material.get(
+                        "pbrMetallicRoughness", {}
+                    )
+                    base_color_texture = source_pbr.get("baseColorTexture")
+                    if base_color_texture is not None:
+                        break
+                if base_color_texture is None:
+                    raise ValueError(
+                        f"Texture coordinates or image missing for "
+                        f"material category {category}"
+                    )
+
+            pbr_material = {
+                "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+                "metallicFactor": settings["metallic"],
+                "roughnessFactor": settings["roughness"],
+            }
+            if base_color_texture is not None:
+                pbr_material["baseColorTexture"] = base_color_texture
             material_indices[category] = len(materials)
             materials.append(
                 {
                     "name": f"LANDGEN_PBR_{category}",
-                    "pbrMetallicRoughness": {
-                        "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
-                        "metallicFactor": settings["metallic"],
-                        "roughnessFactor": settings["roughness"],
-                    },
+                    "pbrMetallicRoughness": pbr_material,
                     "extras": {
                         "materialCategory": category,
                         **(

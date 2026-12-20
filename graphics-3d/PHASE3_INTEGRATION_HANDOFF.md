@@ -5,7 +5,9 @@
 Phase 3 graphics implementation is ready for integration review. The handoff
 describes the implementation currently in `src/plot_generator.py`, the camera
 utilities, README, samples, tests, and the advanced Blender validation output.
-It does not change the backend or ML JSON contract.
+The requested end-to-end integration against the current backend/ML producer
+is not verified: this checkout contains no subdivision generator or actual
+backend/ML-generated layout JSON. See the integration status below.
 
 ## Implemented graphics capabilities
 
@@ -20,7 +22,11 @@ It does not change the backend or ML JSON contract.
 - Connected road networks, including centerline/width input and elevation
   separation.
 - Deterministic category PBR materials, per-object colors, and optional
-  `render_materials` overrides. Image textures are not implemented.
+  `render_materials` overrides, optional local image textures, generated UVs,
+  and embedded GLB image data.
+- Interactive browser-based GLB viewer with camera controls, model reload,
+  error reporting, and selection/inspection for plots, buildings, roads, and
+  shared areas.
 - Conservative mesh cleanup, fitted orthographic inspection views, Blender
   render workflow, and validated GLB export.
 
@@ -120,19 +126,75 @@ Defaults are deterministic and category-specific:
 | Shared area | 0.90 | 0.0 |
 | Terrain | 1.00 | 0.0 |
 
-Category colors override the category's per-object colors. Vertex colors
-remain in GLB `COLOR_0` attributes alongside PBR materials. Image textures,
-UV generation, and image embedding are unsupported.
+Without a texture, category colors override the category's per-object colors
+and vertex colors remain in GLB `COLOR_0` attributes. A category may also
+specify:
 
-## Camera inspection and Blender
+- `texture`: local PNG, JPEG, or WebP path. Relative paths resolve from the
+  input layout JSON's directory; absolute paths are accepted. Images are
+  validated and embedded in the GLB. The source path is not required by the
+  GLB consumer.
+- `uv_scale`: optional positive number or `[u, v]` pair, interpreted as
+  texture repeats per metre. It is valid only when `texture` is present.
+
+The optional texture decoder is installed with
+`pip install -r requirements-textures.txt`; existing colour-only layouts do
+not require Pillow. Texture application uses one continuous projection per
+mesh to preserve vertex indexing and watertightness. Complex/irregular meshes
+can show projection distortion. With a texture configured, its image is the
+base appearance; optional category `color` is applied as a tint, otherwise
+the texture is untinted. Omitting `texture` preserves the previous colour-only
+fallback. The GLB PBR material retains roughness, metallic and embedded
+base-colour texture data.
+
+```json
+{
+  "render_materials": {
+    "building": {
+      "texture": "textures/facade.png",
+      "uv_scale": [0.5, 0.5],
+      "roughness": 0.82,
+      "metallic": 0.0
+    }
+  }
+}
+```
+
+## Interactive viewer, selection, and Blender
 
 `src/camera_utils.py` exposes `inspection_camera_views(bounds, margin=1.15,
 aspect_ratio=4/3)` and `get_scene_inspection_views(scene)`. They return
 orthographic top, isometric, and side poses fitted to scene bounds.
 `src/blender_inspect.py` imports a GLB, frames imported mesh bounds, renders
 three PNG images, and saves an editable `.blend` project with the isometric
-camera active. GLBs do not claim portable embedded default cameras or
-interactive camera controls.
+camera active. GLBs do not claim portable embedded default cameras; the
+interactive camera controls are provided by the standalone web viewer.
+
+Run the viewer with a local static server from `graphics-3d`:
+
+```powershell
+python -m http.server 8000
+```
+
+Open `http://localhost:8000/viewer/`, choose or drop a self-contained `.glb`,
+or open a same-origin GLB directly with
+`http://localhost:8000/viewer/?model=../output/layout.glb`. The viewer uses
+Three.js modules pinned to version 0.180.0 from jsDelivr and needs internet
+access to load those modules. It supports perspective and orthographic
+projection, zoom, rotate, pan, reset, and top/front/side/isometric views.
+Keyboard shortcuts are `T`, `F`, `S`, `I`, `P`, `R`, and `Esc`.
+
+Plots, buildings, roads, and shared areas are selectable by click or object
+list. Selection highlights only the loaded viewer copy and clearing restores
+the original materials. GLB `landgenInspection` extras carry available
+plot/building/road/shared-area metadata. The viewer reports fields actually
+present, calculates loaded-mesh bounds, and derives plot-associated building
+IDs from building `plot_id`; absent source metadata is shown as unavailable
+rather than inferred. Roofs and floor slabs are not separate building
+selection records. Use the browser integration harness at
+`viewer/tests.html?model=../output/layout.glb`; it runs camera, zoom,
+projection, selection, metadata, reload, and error checks. An optional
+`alternate` query parameter can load a second GLB during the same run.
 
 Blender 5.3.0 rendering was run and visually checked for the advanced
 building-validation layout. The GLB contains flat, gable, and hip roofs,
@@ -165,7 +227,8 @@ Trimesh, and checks object names/count and per-object placement/bounds before
 publishing it at the requested path. A failed export is surfaced with its
 destination path and does not replace an existing destination with a partial
 file. GLB verification covers vertex colors and PBR materials as well as
-terrain, roads, shared areas, buildings, slabs, and roofs.
+terrain, roads, shared areas, buildings, slabs, and roofs. Optional textures
+are embedded with their UVs in the GLB binary.
 
 ## JSON input contract as implemented
 
@@ -262,11 +325,76 @@ Existing sample JSON files require no migration. The single-land
 and `boundary`); multi-plot generation is provided by
 `src.plot_generator.generate_layout(input_file, output_file)`.
 
+## Current backend-to-graphics integration status (2026-12-21)
+
+### Backend and ML implementation found in this repository
+
+The checked-in `backend/app/main.py` exposes health/root endpoints and two
+boundary-validation endpoints:
+
+- `POST /api/v1/boundaries/validate` accepts `coordinates` as at least four
+  finite `[longitude, latitude]` pairs, plus supported `coordinate_system`
+  and `crs` values. Extra JSON fields are forbidden.
+- `POST /api/v1/boundaries/upload` accepts CSV with longitude,latitude rows.
+- Both return only `area`, `perimeter`, and `bounding_box`; neither returns
+  boundary coordinates or a subdivision layout.
+
+`backend/app/geometry.py` uses Shapely to validate a polygon and calculate
+planar measurements. The backend README explicitly states that it does not
+project EPSG:4326 coordinates or calculate geodesic measurements, so these
+measurements are in degrees/square degrees. The `landgen-3d/` directory has no
+tracked ML source files. No checked-in backend route, command, or service in
+this repository emits plots, roads, shared areas, buildings, or terrain.
+
+This is not the graphics input contract: `load_layout_data()` requires
+`coordinate_system: "local_meters"`, `units: "meters"`, and a `plots` list.
+Graphics consumes local `[x, y]` metre coordinates and does not infer a local
+projection from longitude/latitude. Therefore the current validation API
+response cannot be passed directly to `generate_layout()` and cannot supply
+the missing subdivision geometries.
+
+The production multi-plot entry point is
+`src.plot_generator.generate_layout(input_file, output_file)`. It writes and
+validates a Y-up GLB at the caller-supplied `output_file`; there is no fixed
+default output location. A future integration run should use a new path under
+`graphics-3d/output/` and must not overwrite an existing validation asset.
+
+### Existing fixture compatibility (not an end-to-end backend result)
+
+The tracked `samples/backend_land.json` is a backend-shaped layout fixture
+with local-metre coordinates, four plot IDs and boundaries, one GeoJSON
+`road.geometry`, setbacks, buildable geometry, and optimization metrics. It
+has no buildings, shared areas, or terrain. The current backend code does not
+emit this file, and its provenance as output from a runnable backend/ML
+producer cannot be verified from this checkout; it is not counted as actual
+backend-generated output.
+
+Focused graphics checks against that fixture passed: `python -m pytest -q
+tests -k backend` reported **3 passed, 129 deselected**. These tests parse its
+four plots and one road and export/reload a 12-object GLB in a pytest temporary
+directory. This verifies fixture-level graphics compatibility only. No
+GLB was generated or claimed for current backend output.
+
+The end-to-end completion condition remains blocked. No actual current
+backend/ML output file was available, so browser inspection and Blender
+rendering of such an output could not be performed. Browser and Blender
+results elsewhere in this handoff refer to graphics validation layouts, not
+to a backend-generated subdivision.
+
+Yoshitha or Supreeth must provide the runnable subdivision producer/service
+and its invocation/dependencies, one output JSON generated by that producer,
+the CRS-to-local-metre transformation contract (CRS, origin, axis order, and
+units), and expected IDs/object counts. Then the actual output can be passed
+through `generate_layout()` and validated in the viewer and Blender.
+
 ## Verification record
 
-- Complete graphics suite: **126 passed**.
+- Complete graphics suite after this follow-up: **132 passed**.
 - Python compilation: `python -m compileall -q src tests` passed.
-- `git diff --check` passed.
+- Backend suite: `python -m pytest -q tests` from `backend/` reported **38
+  passed**. Pytest emitted a Starlette deprecation warning about using
+  `httpx` with `starlette.testclient`; no tests failed.
+- `git diff --check` passed after the handoff update.
 - Representative rectangular, irregular, large, shared-area, backend,
   terrain, roads, multi-floor buildings, slabs, and roofs were exported and
   reloaded with Trimesh; names/counts, transformed bounds, colors, and PBR
@@ -277,30 +405,64 @@ and `boundary`); multi-plot generation is provided by
 - Blender 5.3.0 generated top, isometric, and side renders at 1280x960 and
   saved the editable project. The render images were inspected and the
   `.blend` reopened successfully.
+- Browser harness: 28 checks passed for both the existing advanced
+  multi-floor GLB and the production-generated layout with plots, buildings,
+  roads, and a shared area. Seventeen checks passed for an irregular land GLB
+  and a large layout with no selectable metadata.
+- Browser interactions were exercised for mouse rotation, right-drag pan,
+  wheel zoom, reset, projected mesh selection, and local file input. The
+  browser loaded a texture-embedded GLB and displayed its image texture.
+- Texture tests cover relative paths, validation failures, UV generation,
+  category PBR/image embedding and reload, terrain texture support, and
+  preservation of watertight plot geometry.
+- Blender 5.3.0 imported the temporary textured GLB, rendered top/isometric/
+  side PNGs, and saved an editable `.blend`. The renders were inspected; the
+  project reopened with 10 objects and 3 cameras.
+
+## Viewer and texture limitations
+
+- The web viewer loads Three.js 0.180.0 modules from jsDelivr and needs network
+  access plus WebGL. It loads self-contained `.glb` files; `.gltf` files with
+  external dependencies are not supported.
+- Texture support embeds one base-colour image per configured material
+  category (PNG, JPEG, or WebP). Normal/roughness/metallic image maps and
+  texture atlases are not part of this feature.
+- UVs use one continuous planar projection per mesh to preserve vertex
+  sharing/watertightness. Complex geometry can show projection distortion.
+- GLBs that predate `landgenInspection` are supported by mapping available
+  Trimesh extras and calculating plot area from geometry. Values not present
+  in older GLBs (for example a legacy floor height) remain unavailable.
 
 ## Integration requirements and team clarifications
 
 ### Backend team
 
-1. Confirm which graphics entry point the integration invokes. `src/main.py`
+1. Provide or identify the actual ML/subdivision generator or service and
+   produce a representative JSON file from it. The current checked-in backend
+   validates boundaries only; no current backend-to-subdivision output exists
+   in this repository.
+2. Define where/how longitude/latitude is projected into the local metre
+   coordinate frame, including CRS, origin, axis order, and units. Do not send
+   raw EPSG:4326 coordinates to the graphics parser.
+3. Confirm which graphics entry point the integration invokes. `src/main.py`
    is the single-land CLI; multi-plot layouts use
    `src.plot_generator.generate_layout()`. Agree whether a wrapper/CLI is
    needed rather than relying on a Python `-c` invocation.
-2. Confirm the producer's exact land and road shape. The graphics loader
+4. Confirm the producer's exact land and road shape. The graphics loader
    accepts `land_boundary`/`boundary`, and its legacy top-level `road.geometry`
    GeoJSON path is distinct from the `roads` list's `boundary`/`coordinates`/
    `centerline` inputs.
-3. Keep plot IDs stable and ensure each building `plot_id` resolves to exactly
+5. Keep plot IDs stable and ensure each building `plot_id` resolves to exactly
    one plot. Pass local-metre X/Y coordinates; do not send lon/lat or apply a
    second axis conversion.
-4. If emitting buildings, ensure their footprints obey plot/land/buildable/
+6. If emitting buildings, ensure their footprints obey plot/land/buildable/
    setback containment and do not overlap roads, shared areas, or other
    buildings. Confirm whether optional buildable/setback geometries are
    consistently present.
-5. Agree on elevation meaning: plot height is an extrusion above Z=0;
+7. Agree on elevation meaning: plot height is an extrusion above Z=0;
    building base defaults to assigned plot height; road elevation is a
    ground-relative offset and is added to terrain when terrain is present.
-6. Road record colors are currently ignored; use the graphics-only
+8. Road record colors are currently ignored; use the graphics-only
    `render_materials.road.color` if a category-wide road color is required.
 
 ### ML team
@@ -318,8 +480,8 @@ and `boundary`); multi-plot generation is provided by
 
 ## Current worktree note
 
-At handoff creation, branch `vamshi` had pre-existing modifications in
-`README.md`, `src/plot_generator.py`, and `tests/test_plot_generator.py`,
-alongside untracked recovery/generated files. These are existing work and
-must remain preserved; this report does not include them as changes. No
+At the start of this verification, the current branch was `vamshi`. Existing
+modifications in the graphics README, handoff, parser, and tests, along with
+untracked recovery/generated files and viewer assets, were preserved. No
+backend or graphics source changes were made for this integration check. No
 commit, push, merge, or branch switch was performed.

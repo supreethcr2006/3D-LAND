@@ -32,6 +32,15 @@ def _write_layout(tmp_path, layout, filename="building_layout.json"):
     return input_file
 
 
+def _write_test_texture(tmp_path, relative_path="textures/test.png"):
+    from PIL import Image
+
+    texture_file = tmp_path / relative_path
+    texture_file.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (4, 4), (210, 135, 85)).save(texture_file)
+    return texture_file
+
+
 def _building_layout(buildings, plots=None, roads=None, parks=None):
     layout = {
         "coordinate_system": "local_meters",
@@ -419,7 +428,7 @@ def test_custom_render_materials_override_colors_and_validate_pbr_values(
         ({"building": {"metallic": float("inf")}}, "metallic"),
         ({"terrain": {"color": [1, 2, 300]}}, "color"),
         ({"unknown": {"roughness": 0.5}}, "Unsupported render material"),
-        ({"road": {"texture": "image.png"}}, "Unsupported render material"),
+        ({"road": {"wrap": True}}, "Unsupported render material"),
     ],
 )
 def test_invalid_render_material_configuration_is_rejected(
@@ -433,6 +442,180 @@ def test_invalid_render_material_configuration_is_rejected(
     layout["render_materials"] = material_settings
 
     with pytest.raises(ValueError, match=error_message):
+        load_layout_data(_write_layout(tmp_path, layout))
+
+
+def test_textures_generate_uvs_and_survive_glb_export(tmp_path):
+    pytest.importorskip("PIL.Image")
+    texture_file = _write_test_texture(tmp_path)
+    layout = _building_layout(
+        [
+            {
+                "building_id": "BUILDING_TEXTURE",
+                "plot_id": "PLOT_001",
+                "boundary": [[2, 2], [5, 2], [5, 5], [2, 5], [2, 2]],
+                "floor_count": 2,
+                "floor_height": 2.5,
+                "roof_type": "gable",
+            }
+        ]
+    )
+    layout["roads"] = [
+        {
+            "road_id": "ROAD_TEXTURE",
+            "boundary": [[12, 1], [14, 1], [14, 4], [12, 4], [12, 1]],
+        }
+    ]
+    layout["parks"] = [
+        {
+            "area_id": "PARK_TEXTURE",
+            "boundary": [[15, 1], [19, 1], [19, 5], [15, 5], [15, 1]],
+        }
+    ]
+    layout["render_materials"] = {
+        category: {"texture": "textures/test.png", "uv_scale": [0.5, 0.75]}
+        for category in (
+            "land",
+            "plot",
+            "road",
+            "building",
+            "roof",
+            "floor_slab",
+            "shared_area",
+        )
+    }
+
+    loaded_layout = load_layout_data(_write_layout(tmp_path, layout))
+    scene = generate_3d_layout(loaded_layout)
+    assert Path(scene.metadata["render_materials"]["plot"]["texture"]) == (
+        texture_file.resolve()
+    )
+    assert scene.geometry["PLOT_001"].is_watertight
+    assert scene.geometry["PLOT_001"].visual.kind == "texture"
+    assert scene.geometry["PLOT_001"].visual.uv.shape == (
+        len(scene.geometry["PLOT_001"].vertices),
+        2,
+    )
+
+    output_file = tmp_path / "textured_layout.glb"
+    export_layout(scene, output_file)
+    glb_bytes = output_file.read_bytes()
+    json_length, _ = struct.unpack_from("<I4s", glb_bytes, 12)
+    gltf = json.loads(glb_bytes[20 : 20 + json_length].decode().rstrip())
+    assert gltf["images"]
+    assert all(
+        "bufferView" in image and "uri" not in image
+        for image in gltf["images"]
+    )
+    category_materials = {
+        material["extras"]["materialCategory"]: material
+        for material in gltf["materials"]
+        if material.get("name", "").startswith("LANDGEN_PBR_")
+    }
+    for category in layout["render_materials"]:
+        assert "baseColorTexture" in category_materials[category][
+            "pbrMetallicRoughness"
+        ]
+
+    reloaded = trimesh.load(output_file, force="scene")
+    textured_plot = reloaded.geometry["PLOT_001"]
+    assert textured_plot.visual.kind == "texture"
+    assert textured_plot.visual.uv.shape == (
+        len(textured_plot.vertices),
+        2,
+    )
+    assert textured_plot.visual.material.baseColorTexture is not None
+    assert textured_plot.is_watertight
+
+    meshes = {mesh["name"]: mesh for mesh in gltf["meshes"]}
+    plot_inspection = meshes["PLOT_001"]["extras"]["landgenInspection"]
+    assert plot_inspection["kind"] == "plot"
+    assert plot_inspection["id"] == "PLOT_001"
+    assert plot_inspection["area_m2"] == pytest.approx(100)
+    building_inspection = meshes["BUILDING_TEXTURE"]["extras"][
+        "landgenInspection"
+    ]
+    assert building_inspection["kind"] == "building"
+    assert building_inspection["plot_id"] == "PLOT_001"
+    assert building_inspection["floor_count"] == 2
+    assert building_inspection["floor_height_m"] == pytest.approx(2.5)
+    road_inspection = next(
+        mesh["extras"]["landgenInspection"]
+        for mesh in gltf["meshes"]
+        if mesh["extras"].get("material_type") == "asphalt"
+    )
+    assert road_inspection["ids"] == ["ROAD_TEXTURE"]
+    area_inspection = meshes["PARK_TEXTURE"]["extras"]["landgenInspection"]
+    assert area_inspection["kind"] == "shared_area"
+    assert area_inspection["id"] == "PARK_TEXTURE"
+
+
+def test_terrain_texture_uv_and_glb_embedding(tmp_path):
+    pytest.importorskip("PIL.Image")
+    _write_test_texture(tmp_path)
+    layout = _terrain_layout(
+        [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]],
+        [[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0], [5, 5, 1]],
+    )
+    layout["render_materials"] = {
+        "terrain": {"texture": "textures/test.png"}
+    }
+
+    scene = generate_3d_layout(
+        load_layout_data(_write_layout(tmp_path, layout))
+    )
+    terrain = scene.geometry["LAND_TERRAIN"]
+    assert terrain.visual.kind == "texture"
+    assert terrain.visual.uv.shape == (len(terrain.vertices), 2)
+
+    output_file = tmp_path / "textured_terrain.glb"
+    export_layout(scene, output_file)
+    reloaded = trimesh.load(output_file, force="scene")
+    assert (
+        reloaded.geometry["LAND_TERRAIN"]
+        .visual.material.baseColorTexture
+        is not None
+    )
+
+
+@pytest.mark.parametrize(
+    ("texture_value", "uv_scale", "error_message"),
+    [
+        ("missing.png", None, "does not exist"),
+        ("textures/test.png", 0, "uv_scale"),
+        ("textures/test.png", [1, float("nan")], "uv_scale"),
+    ],
+)
+def test_invalid_texture_paths_and_uv_scales_are_rejected(
+    tmp_path, texture_value, uv_scale, error_message
+):
+    if texture_value == "textures/test.png":
+        _write_test_texture(tmp_path)
+    settings = {"texture": texture_value}
+    if uv_scale is not None:
+        settings["uv_scale"] = uv_scale
+    layout = _building_layout([])
+    layout["render_materials"] = {"building": settings}
+
+    with pytest.raises(ValueError, match=error_message):
+        load_layout_data(_write_layout(tmp_path, layout))
+
+
+def test_unsupported_and_corrupt_texture_images_are_rejected(tmp_path):
+    unsupported = tmp_path / "textures" / "unsupported.bmp"
+    unsupported.parent.mkdir(parents=True, exist_ok=True)
+    unsupported.write_bytes(b"not an image")
+    layout = _building_layout([])
+    layout["render_materials"] = {
+        "building": {"texture": "textures/unsupported.bmp"}
+    }
+    with pytest.raises(ValueError, match="Unsupported texture format"):
+        load_layout_data(_write_layout(tmp_path, layout))
+
+    corrupt = tmp_path / "textures" / "corrupt.png"
+    corrupt.write_bytes(b"invalid png data")
+    layout["render_materials"]["building"]["texture"] = "textures/corrupt.png"
+    with pytest.raises(ValueError, match="Invalid texture image"):
         load_layout_data(_write_layout(tmp_path, layout))
 
 
