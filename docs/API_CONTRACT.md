@@ -20,6 +20,7 @@ boundary and runtime environment.
 | `POST` | `/api/v1/lands` | JSON `LandGenerationRequest` | `200`, `LandGenerationResult` JSON |
 | `POST` | `/api/v1/lands/upload` | Multipart form with `file` and optional generation/subdivision fields | `200`, `LandGenerationResult` JSON |
 | `POST` | `/api/v1/planning/validate-layout` | Local-metre land boundary, one layout object, optional constraints | `200`, individual rule results |
+| `POST` | `/api/v1/layouts/validate-json` | Generated base or subdivision layout JSON object | `200`, validation report or `422` |
 | `GET` | `/api/v1/lands/{land_id}/model` | Land ID in the path | `200`, binary GLB file |
 | `GET` | `/api/v1/planning/rule-sets` | None | `200`, available rule-set identifiers |
 | `GET` | `/api/v1/planning/rule-sets/{rule_set}` | Rule-set identifier | `200`, rule-set document or `404` |
@@ -280,6 +281,14 @@ pass.
 Areas are accounted for using disjoint geometric differences so overlaps
 cannot be double-counted. Valid layouts are ranked by buildable-area
 utilization, total plot area, plot count, then lower unused area.
+
+`POST /api/v1/layouts/validate-json` accepts a generated single-land or
+subdivision JSON document. It requires local-metre X/Y coordinates and metre
+units, validates land boundary aliases, plots, roads, setbacks, common areas,
+coordinate finiteness, containment, duplicate IDs, overlaps, and reported
+plot-area/dimension/perimeter consistency. It returns `{"is_valid":true,...}`
+for valid documents and `422` with a useful `detail` string for invalid or
+inconsistent artifacts.
 
 **Illustrative generation response** (the URL is an example):
 

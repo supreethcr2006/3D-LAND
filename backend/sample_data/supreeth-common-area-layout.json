@@ -1,0 +1,880 @@
+{
+  "land_id": "supreeth-common-area-layout",
+  "name": "Supreeth Common Area Layout",
+  "coordinate_system": "local_meters",
+  "units": "meters",
+  "boundary": [
+    [
+      0.0,
+      0.0
+    ],
+    [
+      60.000000427629345,
+      9.5024432766877e-11
+    ],
+    [
+      60.0000004269642,
+      40.00009977841556
+    ],
+    [
+      4.434284051058057e-10,
+      40.00009977820175
+    ],
+    [
+      0.0,
+      0.0
+    ]
+  ],
+  "extrusion_height": 0.6,
+  "building_height": 4.0,
+  "schema_version": "1.0",
+  "coordinate_order": "x_y",
+  "land_boundary": [
+    [
+      0.0,
+      0.0
+    ],
+    [
+      60.000000427629345,
+      9.5024432766877e-11
+    ],
+    [
+      60.0000004269642,
+      40.00009977841556
+    ],
+    [
+      4.434284051058057e-10,
+      40.00009977820175
+    ],
+    [
+      0.0,
+      0.0
+    ]
+  ],
+  "land_area": 2400.0060037787134,
+  "perimeter": 200.00020041067242,
+  "road": {
+    "width": 5.0,
+    "area": 300.0000021353753,
+    "geometry": {
+      "type": "Polygon",
+      "coordinates": [
+        [
+          [
+            60.0000004272552,
+            22.50004988920778
+          ],
+          [
+            60.00000042733834,
+            17.50004988920778
+          ],
+          [
+            1.9399999636681653e-10,
+            17.50004988920778
+          ],
+          [
+            2.4942840874135943e-10,
+            22.50004988920778
+          ],
+          [
+            60.0000004272552,
+            22.50004988920778
+          ]
+        ]
+      ]
+    }
+  },
+  "setbacks": {
+    "distance": 1.5,
+    "area": 276.0003006160086,
+    "geometry": {
+      "type": "MultiPolygon",
+      "coordinates": [
+        [
+          [
+            [
+              60.0000004269642,
+              40.00009977841556
+            ],
+            [
+              60.0000004272552,
+              22.50004988920778
+            ],
+            [
+              58.5000004272552,
+              22.50004988920778
+            ],
+            [
+              58.50000042698914,
+              38.50009977841022
+            ],
+            [
+              1.5000000004268,
+              38.500099778207094
+            ],
+            [
+              1.5000000002494285,
+              22.50004988920778
+            ],
+            [
+              2.4942840874135943e-10,
+              22.50004988920778
+            ],
+            [
+              4.434284051058057e-10,
+              40.00009977820175
+            ],
+            [
+              60.0000004269642,
+              40.00009977841556
+            ]
+          ]
+        ],
+        [
+          [
+            [
+              60.000000427629345,
+              9.5024432766877e-11
+            ],
+            [
+              0.0,
+              0.0
+            ],
+            [
+              1.9399999636681653e-10,
+              17.50004988920778
+            ],
+            [
+              1.500000000194,
+              17.50004988920778
+            ],
+            [
+              1.5000000000166285,
+              1.5000000000023757
+            ],
+            [
+              58.500000427604405,
+              1.5000000000926488
+            ],
+            [
+              58.50000042733834,
+              17.50004988920778
+            ],
+            [
+              60.00000042733834,
+              17.50004988920778
+            ],
+            [
+              60.000000427629345,
+              9.5024432766877e-11
+            ]
+          ]
+        ]
+      ]
+    },
+    "full_setback_zone_geometry": {
+      "type": "Polygon",
+      "coordinates": [
+        [
+          [
+            4.434284051058057e-10,
+            40.00009977820175
+          ],
+          [
+            60.0000004269642,
+            40.00009977841556
+          ],
+          [
+            60.000000427629345,
+            9.5024432766877e-11
+          ],
+          [
+            0.0,
+            0.0
+          ],
+          [
+            4.434284051058057e-10,
+            40.00009977820175
+          ]
+        ],
+        [
+          [
+            58.500000427604405,
+            1.5000000000926488
+          ],
+          [
+            58.50000042698914,
+            38.50009977841022
+          ],
+          [
+            1.5000000004268,
+            38.500099778207094
+          ],
+          [
+            1.5000000000166285,
+            1.5000000000023757
+          ],
+          [
+            58.500000427604405,
+            1.5000000000926488
+          ]
+        ]
+      ]
+    }
+  },
+  "common_areas": [
+    {
+      "common_area_id": "PARK_001",
+      "type": "park",
+      "area": 364.8011402054659,
+      "geometry": {
+        "type": "MultiPolygon",
+        "coordinates": [
+          [
+            [
+              [
+                12.900000085652808,
+                1.5000000000204303
+              ],
+              [
+                1.5000000000166285,
+                1.5000000000023757
+              ],
+              [
+                1.500000000194,
+                17.50004988920778
+              ],
+              [
+                12.900000085652808,
+                17.50004988920778
+              ],
+              [
+                12.900000085652808,
+                1.5000000000204303
+              ]
+            ]
+          ],
+          [
+            [
+              [
+                12.900000085652808,
+                22.50004988920778
+              ],
+              [
+                1.5000000002494285,
+                22.50004988920778
+              ],
+              [
+                1.5000000004268,
+                38.500099778207094
+              ],
+              [
+                12.900000085652808,
+                38.500099778247716
+              ],
+              [
+                12.900000085652808,
+                22.50004988920778
+              ]
+            ]
+          ]
+        ]
+      }
+    }
+  ],
+  "total_common_area": 364.8011402054659,
+  "requested_open_space_percentage": 20.0,
+  "achieved_open_space_percentage": 20.0,
+  "open_space_base_area": 1824.0057010273295,
+  "buildable_area": 1459.2045608218637,
+  "buildable_geometry": {
+    "type": "MultiPolygon",
+    "coordinates": [
+      [
+        [
+          [
+            58.50000042733834,
+            17.50004988920778
+          ],
+          [
+            58.500000427604405,
+            1.5000000000926488
+          ],
+          [
+            1.5000000000166285,
+            1.5000000000023757
+          ],
+          [
+            12.900000085652808,
+            1.5000000000204303
+          ],
+          [
+            12.900000085652808,
+            17.50004988920778
+          ],
+          [
+            58.50000042733834,
+            17.50004988920778
+          ]
+        ]
+      ],
+      [
+        [
+          [
+            58.50000042698914,
+            38.50009977841022
+          ],
+          [
+            58.5000004272552,
+            22.50004988920778
+          ],
+          [
+            12.900000085652808,
+            22.50004988920778
+          ],
+          [
+            12.900000085652808,
+            38.500099778247716
+          ],
+          [
+            1.5000000004268,
+            38.500099778207094
+          ],
+          [
+            58.50000042698914,
+            38.50009977841022
+          ]
+        ]
+      ]
+    ]
+  },
+  "plots": [
+    {
+      "plot_id": "PLOT_001",
+      "width": 10.0,
+      "length": 8.0,
+      "area": 79.99999999999999,
+      "perimeter": 36.0,
+      "boundary": [
+        [
+          31.500000000016627,
+          9.500000000002375
+        ],
+        [
+          31.500000000016627,
+          17.500000000002373
+        ],
+        [
+          21.500000000016627,
+          17.500000000002373
+        ],
+        [
+          21.500000000016627,
+          9.500000000002375
+        ]
+      ]
+    },
+    {
+      "plot_id": "PLOT_002",
+      "width": 10.0,
+      "length": 8.0,
+      "area": 79.99999999999999,
+      "perimeter": 36.0,
+      "boundary": [
+        [
+          41.50000000001663,
+          9.500000000002375
+        ],
+        [
+          41.50000000001663,
+          17.500000000002373
+        ],
+        [
+          31.500000000016627,
+          17.500000000002373
+        ],
+        [
+          31.500000000016627,
+          9.500000000002375
+        ]
+      ]
+    },
+    {
+      "plot_id": "PLOT_003",
+      "width": 10.0,
+      "length": 8.0,
+      "area": 79.99999999999999,
+      "perimeter": 36.0,
+      "boundary": [
+        [
+          51.50000000001663,
+          9.500000000002375
+        ],
+        [
+          51.50000000001663,
+          17.500000000002373
+        ],
+        [
+          41.50000000001663,
+          17.500000000002373
+        ],
+        [
+          41.50000000001663,
+          9.500000000002375
+        ]
+      ]
+    },
+    {
+      "plot_id": "PLOT_004",
+      "width": 10.0,
+      "length": 8.0,
+      "area": 79.99999999999997,
+      "perimeter": 35.99999999999999,
+      "boundary": [
+        [
+          31.500000000016627,
+          25.500000000002377
+        ],
+        [
+          31.500000000016627,
+          33.50000000000237
+        ],
+        [
+          21.500000000016627,
+          33.50000000000237
+        ],
+        [
+          21.500000000016627,
+          25.500000000002377
+        ]
+      ]
+    },
+    {
+      "plot_id": "PLOT_005",
+      "width": 10.0,
+      "length": 8.0,
+      "area": 79.99999999999997,
+      "perimeter": 35.99999999999999,
+      "boundary": [
+        [
+          41.50000000001663,
+          25.500000000002377
+        ],
+        [
+          41.50000000001663,
+          33.50000000000237
+        ],
+        [
+          31.500000000016627,
+          33.50000000000237
+        ],
+        [
+          31.500000000016627,
+          25.500000000002377
+        ]
+      ]
+    },
+    {
+      "plot_id": "PLOT_006",
+      "width": 10.0,
+      "length": 8.0,
+      "area": 79.99999999999997,
+      "perimeter": 35.99999999999999,
+      "boundary": [
+        [
+          51.50000000001663,
+          25.500000000002377
+        ],
+        [
+          51.50000000001663,
+          33.50000000000237
+        ],
+        [
+          41.50000000001663,
+          33.50000000000237
+        ],
+        [
+          41.50000000001663,
+          25.500000000002377
+        ]
+      ]
+    }
+  ],
+  "total_plots": 6,
+  "total_plot_area": 479.9999999999999,
+  "unused_area": 979.2045608218639,
+  "utilization_percentage": 19.999949968635875,
+  "buildable_utilization_percentage": 32.894634027846706,
+  "selected_orientation": "rotated",
+  "requested_plot_count": null,
+  "minimum_plot_count": null,
+  "maximum_plot_count": null,
+  "land_type": null,
+  "government_rule_set": "structural",
+  "planning_area": "unknown",
+  "government_rule_validation": {
+    "rule_set": "structural",
+    "label": "Structural geometry checks only",
+    "scope": "structural",
+    "status": "no_government_rules",
+    "government_source": null,
+    "rule_version": null,
+    "land_type": null,
+    "planning_area": "unknown",
+    "mandatory_rules_applied": false,
+    "compliance_status": "unknown",
+    "is_valid": true,
+    "errors": [],
+    "warnings": [
+      "Mandatory government rules were not applied: the selected rule set is unverified or has no cited official source."
+    ],
+    "rule_results": []
+  },
+  "planning_constraint_validation": {
+    "is_valid": true,
+    "constraints": {},
+    "errors": [],
+    "warnings": [
+      "No caller-configured structural constraints were evaluated."
+    ],
+    "suggestions": [],
+    "rule_results": []
+  },
+  "ml_recommendation": {
+    "feature_descriptions": {
+      "plot_utilization": "Fraction of available buildable area covered by plots.",
+      "road_area_efficiency": "Fraction of plot-plus-road area used by plots.",
+      "open_space_fit": "Closeness of achieved open space to the requested percentage.",
+      "requested_plot_count_achievement": "Fraction of requested plots generated.",
+      "plot_dimension_suitability": "Closeness of generated dimensions to requested dimensions.",
+      "boundary_fit": "Measured fit of the layout against the remaining boundary.",
+      "layout_compactness": "Compactness of the generated plot arrangement."
+    },
+    "utility_feature_weights": {
+      "plot_utilization": 0.2,
+      "road_area_efficiency": 0.1,
+      "open_space_fit": 0.1,
+      "requested_plot_count_achievement": 0.15,
+      "plot_dimension_suitability": 0.15,
+      "boundary_fit": 0.15,
+      "layout_compactness": 0.15
+    },
+    "learned_model_coefficients": {
+      "plot_utilization": 4.971512168300063,
+      "road_area_efficiency": 1.588065428749381,
+      "open_space_fit": 0.0,
+      "requested_plot_count_achievement": 0.0,
+      "plot_dimension_suitability": 0.0,
+      "boundary_fit": -0.3474369957577584,
+      "layout_compactness": 0.9234469125802671
+    },
+    "score_explanation": "Pairwise probabilities are computed by applying logistic regression to the learned coefficient-weighted difference between candidate feature vectors. They express agreement with the synthetic training objective, not real-world preference.",
+    "method": "trained_pairwise_logistic_regression",
+    "model_status": "trained_on_synthetic_geometry_objective_labels",
+    "training_status": "synthetic_geometry_training_only",
+    "training_limitations": "The model was trained on synthetic valid geometry and optimization-objective labels, not planner-reviewed preferences.",
+    "predicted_orientation": "rotated",
+    "rotated_probability": 0.9635881349277611,
+    "normal_probability": 0.03641186507223897,
+    "baseline_method": "legacy_valid_candidate_lexicographic_rank",
+    "baseline_orientation": "rotated",
+    "selected_score": 0.7023277294262164,
+    "selected_utility_score": 0.7023277294262164,
+    "selected_probability": 0.9635881349277611,
+    "baseline_score": 0.7023277294262164,
+    "candidate_scores": {
+      "normal": {
+        "score": 0.4750000000003576,
+        "features": {
+          "plot_utilization": 0.0,
+          "road_area_efficiency": 0.0,
+          "open_space_fit": 1.0,
+          "requested_plot_count_achievement": 1.0,
+          "plot_dimension_suitability": 1.0,
+          "boundary_fit": 0.500000000002384,
+          "layout_compactness": 0.0
+        },
+        "feature_weights": {
+          "plot_utilization": 0.2,
+          "road_area_efficiency": 0.1,
+          "open_space_fit": 0.1,
+          "requested_plot_count_achievement": 0.15,
+          "plot_dimension_suitability": 0.15,
+          "boundary_fit": 0.15,
+          "layout_compactness": 0.15
+        },
+        "feature_descriptions": {
+          "plot_utilization": "Fraction of available buildable area covered by plots.",
+          "road_area_efficiency": "Fraction of plot-plus-road area used by plots.",
+          "open_space_fit": "Closeness of achieved open space to the requested percentage.",
+          "requested_plot_count_achievement": "Fraction of requested plots generated.",
+          "plot_dimension_suitability": "Closeness of generated dimensions to requested dimensions.",
+          "boundary_fit": "Measured fit of the layout against the remaining boundary.",
+          "layout_compactness": "Compactness of the generated plot arrangement."
+        }
+      },
+      "rotated": {
+        "score": 0.7023277294262164,
+        "features": {
+          "plot_utilization": 0.3289463402784671,
+          "road_area_efficiency": 0.615384613699901,
+          "open_space_fit": 1.0,
+          "requested_plot_count_achievement": 1.0,
+          "plot_dimension_suitability": 1.0,
+          "boundary_fit": 0.5000000000035526,
+          "layout_compactness": 0.6666666666666664
+        },
+        "feature_weights": {
+          "plot_utilization": 0.2,
+          "road_area_efficiency": 0.1,
+          "open_space_fit": 0.1,
+          "requested_plot_count_achievement": 0.15,
+          "plot_dimension_suitability": 0.15,
+          "boundary_fit": 0.15,
+          "layout_compactness": 0.15
+        },
+        "feature_descriptions": {
+          "plot_utilization": "Fraction of available buildable area covered by plots.",
+          "road_area_efficiency": "Fraction of plot-plus-road area used by plots.",
+          "open_space_fit": "Closeness of achieved open space to the requested percentage.",
+          "requested_plot_count_achievement": "Fraction of requested plots generated.",
+          "plot_dimension_suitability": "Closeness of generated dimensions to requested dimensions.",
+          "boundary_fit": "Measured fit of the layout against the remaining boundary.",
+          "layout_compactness": "Compactness of the generated plot arrangement."
+        }
+      }
+    },
+    "fallback_reason": "Selected the independently validated candidate with the higher learned pairwise preference probability.",
+    "model_evaluation": {
+      "evaluation_type": "held_out_synthetic_geometry_objective_pairs",
+      "seed": 2026,
+      "synthetic_scenarios": 500,
+      "training_scenarios": 400,
+      "test_scenarios": 100,
+      "test_accuracy_against_synthetic_objective": 0.9,
+      "test_log_loss_against_synthetic_objective": 0.387511350953124,
+      "training_data": "Backend-generated normal/rotated alternatives for synthetic axis-aligned rectangular parcels; no survey data.",
+      "label_definition": "Lexicographic comparison of valid generated alternatives by plot count, plot area, lower leftover area, residual boundary fit, and layout compactness.",
+      "independent_preference_labels": false,
+      "government_compliance_claim": false,
+      "limitations": "Holdout metrics measure agreement with the synthetic geometry objective only. They are not real-world preference accuracy, planning approval, or legal compliance.",
+      "dataset_validation": {
+        "scenario_count": 500,
+        "train": 400,
+        "test": 100
+      }
+    }
+  },
+  "optimization_metrics": {
+    "normal_plot_count": 0,
+    "rotated_plot_count": 6,
+    "normal_plot_area": 0.0,
+    "rotated_plot_area": 479.9999999999999,
+    "normal_unused_buildable_area": 1459.2045608218637,
+    "rotated_unused_buildable_area": 979.2045608218638,
+    "normal_buildable_utilization_percentage": 0.0,
+    "rotated_buildable_utilization_percentage": 32.894634027846706,
+    "normal_layout_valid": true,
+    "rotated_layout_valid": true,
+    "normal_validation_errors": [],
+    "rotated_validation_errors": [],
+    "normal_government_rule_validation": {
+      "rule_set": "structural",
+      "label": "Structural geometry checks only",
+      "scope": "structural",
+      "status": "no_government_rules",
+      "government_source": null,
+      "rule_version": null,
+      "land_type": null,
+      "planning_area": "unknown",
+      "mandatory_rules_applied": false,
+      "compliance_status": "unknown",
+      "is_valid": true,
+      "errors": [],
+      "warnings": [
+        "Mandatory government rules were not applied: the selected rule set is unverified or has no cited official source."
+      ],
+      "rule_results": []
+    },
+    "rotated_government_rule_validation": {
+      "rule_set": "structural",
+      "label": "Structural geometry checks only",
+      "scope": "structural",
+      "status": "no_government_rules",
+      "government_source": null,
+      "rule_version": null,
+      "land_type": null,
+      "planning_area": "unknown",
+      "mandatory_rules_applied": false,
+      "compliance_status": "unknown",
+      "is_valid": true,
+      "errors": [],
+      "warnings": [
+        "Mandatory government rules were not applied: the selected rule set is unverified or has no cited official source."
+      ],
+      "rule_results": []
+    },
+    "normal_planning_constraint_validation": {
+      "is_valid": true,
+      "constraints": {},
+      "errors": [],
+      "warnings": [
+        "No caller-configured structural constraints were evaluated."
+      ],
+      "suggestions": [],
+      "rule_results": []
+    },
+    "rotated_planning_constraint_validation": {
+      "is_valid": true,
+      "constraints": {},
+      "errors": [],
+      "warnings": [
+        "No caller-configured structural constraints were evaluated."
+      ],
+      "suggestions": [],
+      "rule_results": []
+    },
+    "normal_candidate_metrics": {
+      "total_plots": 0,
+      "total_plot_area": 0.0,
+      "unused_area": 1459.2045608218637,
+      "buildable_utilization_percentage": 0.0,
+      "land_area": 2400.0060037787134,
+      "available_area": 1459.2045608218637,
+      "road_area": 300.0000021353753,
+      "achieved_open_space_percentage": 20.0,
+      "requested_open_space_percentage": 20.0,
+      "requested_plot_count": null,
+      "minimum_plot_count": null,
+      "maximum_plot_count": null,
+      "plot_width": 8.0,
+      "plot_length": 10.0,
+      "requested_plot_width": 8.0,
+      "requested_plot_length": 10.0,
+      "boundary_fit": 0.500000000002384,
+      "layout_compactness": 0.0,
+      "is_valid": true,
+      "errors": [],
+      "government_rule_validation": {
+        "rule_set": "structural",
+        "label": "Structural geometry checks only",
+        "scope": "structural",
+        "status": "no_government_rules",
+        "government_source": null,
+        "rule_version": null,
+        "land_type": null,
+        "planning_area": "unknown",
+        "mandatory_rules_applied": false,
+        "compliance_status": "unknown",
+        "is_valid": true,
+        "errors": [],
+        "warnings": [
+          "Mandatory government rules were not applied: the selected rule set is unverified or has no cited official source."
+        ],
+        "rule_results": []
+      },
+      "planning_constraint_validation": {
+        "is_valid": true,
+        "constraints": {},
+        "errors": [],
+        "warnings": [
+          "No caller-configured structural constraints were evaluated."
+        ],
+        "suggestions": [],
+        "rule_results": []
+      }
+    },
+    "rotated_candidate_metrics": {
+      "total_plots": 6,
+      "total_plot_area": 479.9999999999999,
+      "unused_area": 979.2045608218638,
+      "buildable_utilization_percentage": 32.894634027846706,
+      "land_area": 2400.0060037787134,
+      "available_area": 1459.2045608218637,
+      "road_area": 300.0000021353753,
+      "achieved_open_space_percentage": 20.0,
+      "requested_open_space_percentage": 20.0,
+      "requested_plot_count": null,
+      "minimum_plot_count": null,
+      "maximum_plot_count": null,
+      "plot_width": 10.0,
+      "plot_length": 8.0,
+      "requested_plot_width": 8.0,
+      "requested_plot_length": 10.0,
+      "boundary_fit": 0.5000000000035526,
+      "layout_compactness": 0.6666666666666664,
+      "is_valid": true,
+      "errors": [],
+      "government_rule_validation": {
+        "rule_set": "structural",
+        "label": "Structural geometry checks only",
+        "scope": "structural",
+        "status": "no_government_rules",
+        "government_source": null,
+        "rule_version": null,
+        "land_type": null,
+        "planning_area": "unknown",
+        "mandatory_rules_applied": false,
+        "compliance_status": "unknown",
+        "is_valid": true,
+        "errors": [],
+        "warnings": [
+          "Mandatory government rules were not applied: the selected rule set is unverified or has no cited official source."
+        ],
+        "rule_results": []
+      },
+      "planning_constraint_validation": {
+        "is_valid": true,
+        "constraints": {},
+        "errors": [],
+        "warnings": [
+          "No caller-configured structural constraints were evaluated."
+        ],
+        "suggestions": [],
+        "rule_results": []
+      }
+    },
+    "normal_land_utilization_percentage": 0.0,
+    "rotated_land_utilization_percentage": 19.999949968635875,
+    "selected_orientation": "rotated",
+    "selected_plot_count": 6,
+    "selected_total_plot_area": 479.9999999999999,
+    "selected_unused_area": 979.2045608218639,
+    "selected_buildable_utilization_percentage": 32.894634027846706,
+    "selected_utilization_percentage": 19.999949968635875,
+    "selected_layout_valid": true,
+    "selection_scope": "independently_validated_candidates_ranked_by_multi_objective_utility,legacy_baseline_breaks_ties"
+  },
+  "recommendation": {
+    "method": "rule_based",
+    "orientation": "rotated",
+    "score": 32.894634027846706,
+    "reason": "Selected rotated orientation using trained_pairwise_logistic_regression with buildable utilization among the ranked features, after independent geometry and applicable-rule validation.",
+    "criteria": [
+      "valid plot, road, setback, and common-area geometry",
+      "plotable-area utilization after road, setback, and common-area reservations",
+      "number and total area of plots",
+      "remaining unused plot area"
+    ],
+    "open_space_requested_percentage": 20.0,
+    "open_space_achieved_percentage": 20.0,
+    "selected_validation_errors": []
+  },
+  "validation": {
+    "is_valid": true,
+    "total_plots_checked": 6,
+    "errors": [],
+    "planning_constraint_validation": {
+      "is_valid": true,
+      "constraints": {},
+      "errors": [],
+      "warnings": [
+        "No caller-configured structural constraints were evaluated."
+      ],
+      "suggestions": [],
+      "rule_results": []
+    }
+  },
+  "warnings": [],
+  "area_accounting": "land_area = road_area + setback_only_area + total_common_area + buildable_area; buildable_area = total_plot_area + unused_area"
+}

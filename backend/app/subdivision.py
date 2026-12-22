@@ -13,6 +13,7 @@ from app.planning_rules import (
     validate_layout_against_rules,
 )
 from shapely.strtree import STRtree
+from app.layout_json import validate_layout_json
 
 
 def _validated_land(
@@ -1541,4 +1542,5 @@ def export_land_layout_json(
             "buildable_area = total_plot_area + unused_area"
         ),
     }
+    validate_layout_json(payload)
     return json.dumps(payload, allow_nan=False, separators=(",", ":"))
