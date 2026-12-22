@@ -8,6 +8,10 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+import trimesh
+
+from app.layout_json import validate_layout_json
+
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +85,7 @@ def generate_land_artifacts(
     }
     if layout_payload is not None:
         payload.update(layout_payload)
+    validate_layout_json(payload)
 
     json_created = False
     model_published = False
@@ -135,6 +140,20 @@ def generate_land_artifacts(
             raise GraphicsGenerationError(
                 "The graphics module did not produce a valid GLB file."
             )
+        try:
+            glb_scene = trimesh.load(
+                temporary_model_path,
+                file_type="glb",
+                force="scene",
+            )
+            if not hasattr(glb_scene, "geometry") or not glb_scene.geometry:
+                raise ValueError("The generated GLB contains no geometry.")
+            if not hasattr(glb_scene, "bounds") or len(glb_scene.bounds) != 2:
+                raise ValueError("The generated GLB has invalid bounds.")
+        except (OSError, ValueError, RuntimeError) as error:
+            raise GraphicsGenerationError(
+                "The graphics module produced an invalid GLB model."
+            ) from error
 
         try:
             os.link(temporary_model_path, model_path)

@@ -20,6 +20,7 @@ boundary and runtime environment.
 | `POST` | `/api/v1/lands` | JSON `LandGenerationRequest` | `200`, `LandGenerationResult` JSON |
 | `POST` | `/api/v1/lands/upload` | Multipart form with `file` and optional generation/subdivision fields | `200`, `LandGenerationResult` JSON |
 | `POST` | `/api/v1/planning/validate-layout` | Local-metre land boundary, one layout object, optional constraints | `200`, individual rule results |
+| `POST` | `/api/v1/layouts/validate-json` | Generated base or subdivision layout JSON object | `200`, validation report or `422` |
 | `GET` | `/api/v1/lands/{land_id}/model` | Land ID in the path | `200`, binary GLB file |
 | `GET` | `/api/v1/planning/rule-sets` | None | `200`, available rule-set identifiers |
 | `GET` | `/api/v1/planning/rule-sets/{rule_set}` | Rule-set identifier | `200`, rule-set document or `404` |
@@ -219,6 +220,7 @@ When subdivision parameters are supplied, `layout` contains:
 | `achieved_open_space_percentage` | Number | Actual common-area geometry area divided by the same post-road, post-setback land area. |
 | `open_space_base_area` | Number | Area against which requested and achieved open-space percentages are measured. |
 | `selected_orientation` | String | Selected normal or rotated plot orientation. |
+| `optimization_metrics` | Object | Normal and rotated candidate plot counts, areas, buildable utilization, validation status/errors, and the metrics for the selected orientation. |
 | `recommendation` | Object | Transparent layout recommendation and score. |
 | `ml_recommendation` | Object | Learned pairwise orientation estimate (when the provenance-validated JSON model exists), feature descriptions, model coefficients, per-candidate factors, training limitations, and legacy comparison. It is not legal validation or evidence of real-world preference quality. |
 | `planning_constraint_validation` | Object | Caller-configured rule results, failures, warnings, and suggestions. |
@@ -279,6 +281,14 @@ pass.
 Areas are accounted for using disjoint geometric differences so overlaps
 cannot be double-counted. Valid layouts are ranked by buildable-area
 utilization, total plot area, plot count, then lower unused area.
+
+`POST /api/v1/layouts/validate-json` accepts a generated single-land or
+subdivision JSON document. It requires local-metre X/Y coordinates and metre
+units, validates land boundary aliases, plots, roads, setbacks, common areas,
+coordinate finiteness, containment, duplicate IDs, overlaps, and reported
+plot-area/dimension/perimeter consistency. It returns `{"is_valid":true,...}`
+for valid documents and `422` with a useful `detail` string for invalid or
+inconsistent artifacts.
 
 **Illustrative generation response** (the URL is an example):
 
@@ -356,10 +366,24 @@ metres, while `area` is square metres and `perimeter` is metres. The output
 The Flutter client in `frontend/` implements the API contract. Manual
 coordinate entry and map selection send JSON to `POST /api/v1/lands`; CSV
 upload sends multipart form data to `POST /api/v1/lands/upload`. The client
-uses the returned backend measurements and layout, then downloads the GLB at
-the returned `model_download_url`. Its base API address can be overridden with
-`LAND_API_BASE_URL`; see [the frontend README](../frontend/README.md) for
-platform-specific defaults and local run instructions.
+uses the returned backend measurements, land classification, candidate
+comparison, recommendation provenance, and layout, then downloads and renders
+the GLB at the returned `model_download_url`. Selecting a plot overlays its
+outline using the GLB Y-up coordinate conversion. Its base API address can be
+overridden with `LAND_API_BASE_URL`; see
+[the frontend README](../frontend/README.md) for platform-specific defaults
+and local run instructions.
+
+On the results screen, **Validate and compare layouts** refreshes shape
+classification with `POST /api/v1/lands/classify`, validates the generated
+local-metre layout with `POST /api/v1/planning/validate-layout`, requests an
+automatic recommendation and the other orientation with
+`POST /api/v1/lands/recommendations`, then sends the generated and alternative
+geometries to `POST /api/v1/lands/compare-layouts`. Rule-set controls load IDs
+and details from `GET /api/v1/planning/rule-sets` and
+`GET /api/v1/planning/rule-sets/{rule_set}`. These preview requests do not
+create or replace GLB files; the displayed model remains the model returned by
+the land-generation request.
 
 The backend performs API parsing, request validation, and orchestration. Its
 geometry code validates the polygon and uses the coordinate-conversion code
@@ -368,21 +392,28 @@ routes return those measurements without creating graphics files.
 
 For land-generation routes, the backend:
 
-1. Builds a JSON payload with exactly these properties: `land_id`, `name`,
-   `coordinate_system`, `units`, and `boundary`. `boundary` is populated from
+1. Builds a base JSON payload with `land_id`, `name`, `coordinate_system`,
+   `units`, and `boundary`. When plot dimensions are supplied, it merges the
+   serialized subdivision layout, retaining both `boundary` and
+   `land_boundary` and adding plot, road, setback, common-area, validation,
+   recommendation, and optimization data. The boundary coordinates come from
    the converted `local_coordinates`; the coordinate metadata is
    `"local_meters"` and `"meters"`.
 2. Writes that JSON to `graphics-3d/samples/{land_id}.json`.
 3. Starts `graphics-3d/src/main.py` as a subprocess using the backend's Python
    interpreter, passing `--input-json` with the JSON path and `--output-glb`
    with a temporary GLB output path.
-4. The graphics module reads and validates the JSON file, constructs the
-   polygon, extrudes it into a 3D mesh, and exports the GLB to the supplied
-   output path.
+4. The graphics module reads and validates the JSON file. For a subdivision
+   it builds the land solid and scene surfaces from the same returned plot,
+   road, setback, and common-area geometries, plus optional building
+   extrusions; without a layout it builds a single land solid. It exports the
+   scene in GLB's Y-up coordinate convention to the supplied output path.
 5. The backend checks that the process succeeded and produced a non-empty
    file, publishes it as
    `graphics-3d/output/{land_id}_model.glb`, and returns the generation JSON
-   including the API download URL.
+   including the API download URL. The Flutter viewer maps local metre
+   coordinates to that same Y-up convention for camera framing and plot
+   highlights.
 
 The graphics module is a local CLI subprocess, not a separate HTTP service.
 The API's model-download route serves the published GLB as a binary file.

@@ -5,7 +5,7 @@ measurements, subdivision geometry and generated GLB files are shown in the
 results screen; the local planning estimator is not used as a substitute for
 backend results.
 
-## Backend API used
+## Backend API integration
 
 The client uses these existing routes:
 
@@ -18,13 +18,36 @@ The client uses these existing routes:
   `open_space_percentage`, `preferred_orientation`, and `extrusion_height`.
   The uploaded content is normalized to a `longitude,latitude` header and a
   closed boundary ring; it is still validated by the backend CSV parser.
+- `POST /api/v1/lands/classify` refreshes the geometry-derived classification
+  for geographic coordinates.
+- `POST /api/v1/lands/recommendations` requests automatic or
+  orientation-specific previews without creating files.
+- `POST /api/v1/planning/validate-layout` validates the generated local-metre
+  layout and optional configurable constraints.
+- `POST /api/v1/lands/compare-layouts` ranks the generated layout against the
+  other orientation using actual backend-generated preview geometries.
+- `GET /api/v1/planning/rule-sets` and
+  `GET /api/v1/planning/rule-sets/{rule_set}` populate the rule-set picker and
+  display each selected rule set's backend status and details. An unverified
+  rule set is not presented as legally binding.
 - The generation response contains backend `area`, `perimeter`,
   `local_coordinates`, `land_id`, `name`, `model_download_url`, and `layout`.
-  Layout output includes actual plots and their boundaries/dimensions/areas,
-  roads, common areas and setbacks when the backend returns them.
+  It also contains geometry-derived land `classification` metrics and
+  explanations. Layout output includes actual plot boundaries, dimensions and
+  areas; roads, common areas and setbacks; orientation candidates and their
+  validation/area metrics; and the selected recommendation when available.
+- The result screen displays the returned classification, candidate comparison,
+  planning-rule validation, and recommendation provenance. A trained ranker
+  explicitly identifies its synthetic training objective and limitations;
+  heuristic fallback scores are not described as model predictions.
 - `GET {model_download_url}` downloads the GLB. The Flutter app reads the URL
   from the response, validates the binary GLB signature, then renders those
-  bytes in the 3D view.
+  bytes in the 3D view. Plot selection overlays use the same local-metre to
+  GLB Y-up conversion as the exported model, so outlines align with plot
+  surfaces.
+- The results screen's **Validate and compare layouts** action calls the live
+  classification, validation, recommendation, and comparison routes. It
+  reports backend errors and does not replace the generated GLB with a preview.
 
 The full source contract, including error statuses, is in
 [`../docs/API_CONTRACT.md`](../docs/API_CONTRACT.md).
@@ -41,7 +64,7 @@ python -m uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port 8000
 In another terminal:
 
 ```powershell
-cd frontend
+Set-Location frontend
 flutter pub get
 ```
 
@@ -54,8 +77,21 @@ Default API addresses:
 To override the address, provide
 `--dart-define=LAND_API_BASE_URL=http://<host>:8000`. For a physical Android
 device, use the development computer's LAN IP and ensure the device can reach
-that port. Android's debug manifest allows cleartext HTTP for local
-development; release builds keep the platform default and should use HTTPS.
+that port; do **not** use `localhost` or the emulator-only `10.0.2.2` address
+on the phone. For example:
+
+```powershell
+flutter run -d <android-device-id> --dart-define=LAND_API_BASE_URL=http://192.168.1.25:8000
+```
+
+For a hosted backend, use its HTTPS URL:
+
+```powershell
+flutter build apk --dart-define=LAND_API_BASE_URL=https://api.example.com
+```
+
+Android's debug manifest allows cleartext HTTP for local development; release
+builds keep the platform default and should use HTTPS.
 
 The backend's default browser CORS origin is `http://localhost:5173`. Run web
 at that origin, or set `FRONTEND_ORIGINS` on the backend to the exact origin
@@ -70,6 +106,12 @@ Example native runs:
 ```powershell
 flutter run -d windows --dart-define=LAND_API_BASE_URL=http://localhost:8000
 flutter run -d <android-emulator-id>
+```
+
+Run the opt-in live-backend integration test after starting FastAPI:
+
+```powershell
+flutter test --dart-define=LAND_API_INTEGRATION_URL=http://127.0.0.1:8000 test/land_backend_integration_test.dart
 ```
 
 ## Complete workflow
@@ -94,9 +136,12 @@ flutter run -d <android-emulator-id>
 Run Flutter quality checks from `frontend`:
 
 ```powershell
-flutter analyze
+flutter analyze --no-fatal-infos lib test
 flutter test
 ```
+
+Target `lib` and `test` explicitly so a local `frontend/flutter` SDK checkout
+does not add its own fixture files to application analysis.
 
 Run backend tests from the repository root:
 

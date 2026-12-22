@@ -333,6 +333,20 @@ def test_planning_validation_endpoint_returns_exact_constraint_violation():
     assert any("minimum_plot_count" in error for error in result["errors"])
 
 
+def test_generated_layout_json_validation_endpoint_rejects_metadata():
+    response = client.post(
+        "/api/v1/layouts/validate-json",
+        json={
+            "coordinate_system": "EPSG:4326",
+            "units": "meters",
+            "boundary": [[0, 0], [20, 0], [20, 10], [0, 10]],
+        },
+    )
+
+    assert response.status_code == 422
+    assert "local_meters" in response.json()["detail"]
+
+
 def test_valid_boundary_accepts_supported_crs_metadata():
     response = client.post(
         "/api/v1/boundaries/validate",

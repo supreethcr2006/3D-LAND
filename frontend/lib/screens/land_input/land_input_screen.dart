@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/network/land_api_service.dart';
+import '../../widgets/planning_rule_set_picker.dart';
 import '../results/land_results_screen.dart';
 
 class LandInputScreen extends StatefulWidget {
@@ -529,41 +530,10 @@ class _LandInputScreenState extends State<LandInputScreen> {
                   isRequired: false,
                 ),
                 const SizedBox(height: 18),
-                DropdownButtonFormField<String>(
+                PlanningRuleSetPicker(
                   value: _ruleSet,
-                  decoration: const InputDecoration(
-                    labelText: 'Government rule set',
-                    prefixIcon: Icon(Icons.gavel_outlined),
-                  ),
-                  items: const [
-                    DropdownMenuItem(
-                      value: 'structural',
-                      child: Text('Structural checks only'),
-                    ),
-                    DropdownMenuItem(
-                      value: 'karnataka_2025_outside_lpa',
-                      child: Text('Karnataka outside declared LPA'),
-                    ),
-                    DropdownMenuItem(
-                      value: 'bengaluru_bda_declared_lpa',
-                      child: Text('Bengaluru / BDA declared LPA'),
-                    ),
-                    DropdownMenuItem(
-                      value: 'other_declared_lpa',
-                      child: Text('Other declared LPA'),
-                    ),
-                    DropdownMenuItem(
-                      value: 'india_central',
-                      child: Text('India-wide central guidance'),
-                    ),
-                  ],
-                  onChanged: _isSubmitting
-                      ? null
-                      : (value) {
-                          if (value != null) {
-                            setState(() => _ruleSet = value);
-                          }
-                        },
+                  enabled: !_isSubmitting,
+                  onChanged: (value) => setState(() => _ruleSet = value),
                 ),
                 const SizedBox(height: 18),
                 DropdownButtonFormField<String>(

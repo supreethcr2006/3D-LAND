@@ -22,6 +22,7 @@ from app.graphics_integration import (
 from app.geometry import validate_boundary
 from app.land_classification import classify_land
 from app.layout_comparison import compare_layouts
+from app.layout_json import validate_layout_json
 from app.schemas import (
     BoundaryRequest,
     BoundaryValidationResult,
@@ -400,6 +401,14 @@ def validate_layout_endpoint(request: PlanningValidationRequest) -> dict:
         raise HTTPException(status_code=422, detail=str(error)) from error
     report = comparison["alternatives"][0]
     return report
+
+
+@app.post("/api/v1/layouts/validate-json")
+def validate_generated_layout_json_endpoint(document: dict) -> dict:
+    try:
+        return validate_layout_json(document)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
 
 
 @app.post("/api/v1/lands/compare-layouts")
