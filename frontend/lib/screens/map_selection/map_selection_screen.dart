@@ -9,6 +9,7 @@ import 'package:latlong2/latlong.dart';
 
 import '../../core/network/land_api_service.dart';
 import '../../core/theme/app_theme.dart';
+import '../../widgets/planning_rule_set_picker.dart';
 import '../results/land_results_screen.dart';
 
 class MapSelectionScreen extends StatefulWidget {
@@ -276,38 +277,9 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
                     keyboardType: TextInputType.number,
                   ),
                   _planningField('Land type (optional)', landTypeController),
-                  DropdownButtonFormField<String>(
+                  PlanningRuleSetPicker(
                     value: ruleSet,
-                    decoration: const InputDecoration(
-                      labelText: 'Government rule set',
-                    ),
-                    items: const [
-                      DropdownMenuItem(
-                        value: 'structural',
-                        child: Text('Structural checks only'),
-                      ),
-                      DropdownMenuItem(
-                        value: 'karnataka_2025_outside_lpa',
-                        child: Text('Karnataka outside declared LPA'),
-                      ),
-                      DropdownMenuItem(
-                        value: 'bengaluru_bda_declared_lpa',
-                        child: Text('Bengaluru / BDA declared LPA'),
-                      ),
-                      DropdownMenuItem(
-                        value: 'other_declared_lpa',
-                        child: Text('Other declared LPA'),
-                      ),
-                      DropdownMenuItem(
-                        value: 'india_central',
-                        child: Text('India-wide central guidance'),
-                      ),
-                    ],
-                    onChanged: (value) {
-                      if (value != null) {
-                        setDialogState(() => ruleSet = value);
-                      }
-                    },
+                    onChanged: (value) => setDialogState(() => ruleSet = value),
                   ),
                   DropdownButtonFormField<String>(
                     value: planningArea,
@@ -315,7 +287,10 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
                       labelText: 'Planning area',
                     ),
                     items: const [
-                      DropdownMenuItem(value: 'unknown', child: Text('Unknown')),
+                      DropdownMenuItem(
+                        value: 'unknown',
+                        child: Text('Unknown'),
+                      ),
                       DropdownMenuItem(
                         value: 'karnataka_outside_lpa',
                         child: Text('Karnataka outside declared LPA'),
@@ -404,8 +379,9 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
                     });
                     return;
                   }
-                  final requestedPlotCount =
-                      int.tryParse(plotCountController.text.trim());
+                  final requestedPlotCount = int.tryParse(
+                    plotCountController.text.trim(),
+                  );
                   if (plotCountController.text.trim().isNotEmpty &&
                       (requestedPlotCount == null || requestedPlotCount < 1)) {
                     setDialogState(() {

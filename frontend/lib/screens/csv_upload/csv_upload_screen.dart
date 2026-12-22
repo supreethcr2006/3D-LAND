@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/network/land_api_service.dart';
 import '../../core/theme/app_theme.dart';
+import '../../widgets/planning_rule_set_picker.dart';
 import '../results/land_results_screen.dart';
 
 class CsvUploadScreen extends StatefulWidget {
@@ -298,8 +299,7 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
       controller: controller,
       enabled: !isGenerating,
       keyboardType:
-          keyboardType ??
-          const TextInputType.numberWithOptions(decimal: true),
+          keyboardType ?? const TextInputType.numberWithOptions(decimal: true),
       decoration: InputDecoration(labelText: label, isDense: true),
     );
   }
@@ -744,40 +744,10 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
                   ],
                 ),
                 const SizedBox(height: 10),
-                DropdownButtonFormField<String>(
+                PlanningRuleSetPicker(
                   value: _ruleSet,
-                  decoration: const InputDecoration(
-                    labelText: 'Government rule set',
-                  ),
-                  items: const [
-                    DropdownMenuItem(
-                      value: 'structural',
-                      child: Text('Structural checks only'),
-                    ),
-                    DropdownMenuItem(
-                      value: 'karnataka_2025_outside_lpa',
-                      child: Text('Karnataka outside declared LPA'),
-                    ),
-                    DropdownMenuItem(
-                      value: 'bengaluru_bda_declared_lpa',
-                      child: Text('Bengaluru / BDA declared LPA'),
-                    ),
-                    DropdownMenuItem(
-                      value: 'other_declared_lpa',
-                      child: Text('Other declared LPA'),
-                    ),
-                    DropdownMenuItem(
-                      value: 'india_central',
-                      child: Text('India-wide central guidance'),
-                    ),
-                  ],
-                  onChanged: isGenerating
-                      ? null
-                      : (value) {
-                          if (value != null) {
-                            setState(() => _ruleSet = value);
-                          }
-                        },
+                  enabled: !isGenerating,
+                  onChanged: (value) => setState(() => _ruleSet = value),
                 ),
                 const SizedBox(height: 10),
                 DropdownButtonFormField<String>(

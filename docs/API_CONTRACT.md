@@ -374,6 +374,17 @@ overridden with `LAND_API_BASE_URL`; see
 [the frontend README](../frontend/README.md) for platform-specific defaults
 and local run instructions.
 
+On the results screen, **Validate and compare layouts** refreshes shape
+classification with `POST /api/v1/lands/classify`, validates the generated
+local-metre layout with `POST /api/v1/planning/validate-layout`, requests an
+automatic recommendation and the other orientation with
+`POST /api/v1/lands/recommendations`, then sends the generated and alternative
+geometries to `POST /api/v1/lands/compare-layouts`. Rule-set controls load IDs
+and details from `GET /api/v1/planning/rule-sets` and
+`GET /api/v1/planning/rule-sets/{rule_set}`. These preview requests do not
+create or replace GLB files; the displayed model remains the model returned by
+the land-generation request.
+
 The backend performs API parsing, request validation, and orchestration. Its
 geometry code validates the polygon and uses the coordinate-conversion code
 to produce local-metre boundary coordinates and measurements. Validation-only

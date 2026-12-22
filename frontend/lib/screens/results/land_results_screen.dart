@@ -23,6 +23,7 @@ class LandResultsScreen extends StatefulWidget {
 class _LandResultsScreenState extends State<LandResultsScreen> {
   late LandGenerationResult _result = widget.result;
   late LandPlanningRequirements _requirements = widget.requirements;
+  late Map<String, dynamic> _classification = widget.result.classification;
   final _plotWidthController = TextEditingController();
   final _plotLengthController = TextEditingController();
   final _roadWidthController = TextEditingController();
@@ -30,8 +31,13 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
   final _openSpaceController = TextEditingController();
   String _orientation = 'auto';
   bool _isRegenerating = false;
+  bool _isCheckingBackend = false;
   String? _error;
+  String? _checksError;
   String? _selectedPlotId;
+  Map<String, dynamic>? _planningValidation;
+  Map<String, dynamic>? _comparison;
+  Map<String, dynamic>? _recommendationPreview;
 
   @override
   void initState() {
@@ -94,6 +100,11 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
       landType: _requirements.landType,
       governmentRuleSet: _requirements.governmentRuleSet,
       planningArea: _requirements.planningArea,
+      minimumPlotCount: _requirements.minimumPlotCount,
+      maximumPlotCount: _requirements.maximumPlotCount,
+      minPlotArea: _requirements.minPlotArea,
+      maxPlotArea: _requirements.maxPlotArea,
+      planningConstraints: _requirements.planningConstraints,
     );
     setState(() {
       _isRegenerating = true;
@@ -109,7 +120,12 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
       setState(() {
         _result = updated;
         _requirements = requirements;
+        _classification = updated.classification;
         _selectedPlotId = null;
+        _planningValidation = null;
+        _comparison = null;
+        _recommendationPreview = null;
+        _checksError = null;
       });
     } on LandApiException catch (error) {
       if (mounted) setState(() => _error = error.message);
@@ -118,6 +134,95 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
         setState(() => _error = 'Could not regenerate layout: $error');
     } finally {
       if (mounted) setState(() => _isRegenerating = false);
+    }
+  }
+
+  Future<void> _runBackendChecks() async {
+    final layout = _result.layout;
+    if (layout == null) {
+      setState(
+        () => _checksError = 'The backend did not return a layout to validate.',
+      );
+      return;
+    }
+
+    final orientation =
+        (layout['selected_orientation'] ??
+                (layout['optimization_metrics']
+                    as Map?)?['selected_orientation'])
+            ?.toString();
+    if (orientation != 'normal' && orientation != 'rotated') {
+      setState(
+        () => _checksError =
+            'The backend layout is missing a supported selected orientation.',
+      );
+      return;
+    }
+
+    final alternateOrientation = orientation == 'normal' ? 'rotated' : 'normal';
+    setState(() {
+      _isCheckingBackend = true;
+      _checksError = null;
+    });
+
+    try {
+      final checks = await Future.wait<Map<String, dynamic>>([
+        LandApiService.instance.classifyLand(coordinates: widget.coordinates),
+        LandApiService.instance.validateLayout(
+          landBoundary: _result.boundary,
+          layout: Map<String, dynamic>.from(layout),
+          planningConstraints: _requirements.planningConstraints,
+        ),
+        LandApiService.instance.recommendLayout(
+          coordinates: widget.coordinates,
+          name: _result.name,
+          requirements: _requirements.copyWith(preferredOrientation: 'auto'),
+          landId: 'preview-automatic',
+        ),
+        LandApiService.instance.recommendLayout(
+          coordinates: widget.coordinates,
+          name: _result.name,
+          requirements: _requirements.copyWith(
+            preferredOrientation: alternateOrientation,
+          ),
+          landId: 'preview-$alternateOrientation',
+        ),
+      ]);
+
+      final automaticLayout = checks[2]['layout'];
+      final alternateLayout = checks[3]['layout'];
+      if (automaticLayout is! Map || alternateLayout is! Map) {
+        throw const FormatException(
+          'The backend recommendation response did not contain layout geometry.',
+        );
+      }
+
+      final currentLayout = Map<String, dynamic>.from(layout)
+        ..['layout_id'] = 'generated-${_result.landId}';
+      final otherLayout = Map<String, dynamic>.from(alternateLayout)
+        ..['layout_id'] = 'alternative-$alternateOrientation';
+      final comparison = await LandApiService.instance.compareLayouts(
+        landBoundary: _result.boundary,
+        layouts: [currentLayout, otherLayout],
+        planningConstraints: _requirements.planningConstraints,
+      );
+      if (!mounted) return;
+      setState(() {
+        _classification = checks[0];
+        _planningValidation = checks[1];
+        _comparison = comparison;
+        final automaticRecommendation = automaticLayout['ml_recommendation'];
+        _recommendationPreview = automaticRecommendation is Map
+            ? Map<String, dynamic>.from(automaticRecommendation)
+            : null;
+      });
+    } on LandApiException catch (error) {
+      if (mounted) setState(() => _checksError = error.message);
+    } catch (error) {
+      if (mounted)
+        setState(() => _checksError = 'Backend checks failed: $error');
+    } finally {
+      if (mounted) setState(() => _isCheckingBackend = false);
     }
   }
 
@@ -173,7 +278,7 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
                 'Government rule set',
                 '${_result.layout!['government_rule_set']}',
               ),
-            _classificationCard(_result.classification),
+            _classificationCard(_classification),
             if (recommendation is Map)
               _recommendationCard(Map<String, dynamic>.from(recommendation)),
             _layoutComparisonCard(),
@@ -182,6 +287,50 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
             if (layoutWarnings is List &&
                 layoutWarnings.whereType<String>().isNotEmpty)
               _warningsCard(layoutWarnings.whereType<String>().toList()),
+            if (_recommendationPreview != null) ...[
+              const SizedBox(height: 12),
+              _sectionTitle('Automatic backend recommendation preview'),
+              const SizedBox(height: 8),
+              _recommendationCard(_recommendationPreview!),
+            ],
+            const SizedBox(height: 20),
+            _sectionTitle('Backend validation and comparison'),
+            const SizedBox(height: 6),
+            const Text(
+              'Recheck classification and planning validity, then compare the generated layout with the alternative orientation using backend geometry.',
+              style: TextStyle(color: AppTheme.secondaryColor, fontSize: 13),
+            ),
+            const SizedBox(height: 10),
+            ElevatedButton.icon(
+              onPressed: _isCheckingBackend ? null : _runBackendChecks,
+              icon: _isCheckingBackend
+                  ? const SizedBox.square(
+                      dimension: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.fact_check_outlined),
+              label: Text(
+                _isCheckingBackend
+                    ? 'Checking backend...'
+                    : 'Validate and compare layouts',
+              ),
+            ),
+            if (_checksError != null) ...[
+              const SizedBox(height: 8),
+              _errorCard(
+                _checksError!,
+                onRetry: _runBackendChecks,
+                busy: _isCheckingBackend,
+              ),
+            ],
+            if (_planningValidation case final validation?) ...[
+              const SizedBox(height: 8),
+              _backendValidationCard(validation),
+            ],
+            if (_comparison case final comparison?) ...[
+              const SizedBox(height: 8),
+              _backendComparisonCard(comparison),
+            ],
             const SizedBox(height: 20),
             _sectionTitle('Regenerate layout'),
             const SizedBox(height: 6),
@@ -566,6 +715,131 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
     );
   }
 
+  Widget _backendValidationCard(Map<String, dynamic> validation) {
+    final errors = validation['errors'];
+    final warnings = validation['warnings'];
+    final suggestions = validation['suggestions'];
+    final isValid = validation['is_valid'] == true;
+    return Card(
+      color: AppTheme.surfaceColor,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Planning validation',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 5),
+            Text(
+              isValid ? 'Valid layout' : 'Invalid layout',
+              style: TextStyle(
+                color: isValid ? AppTheme.primaryColor : AppTheme.errorColor,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            if (validation['evaluation_score'] is num)
+              Text(
+                'Buildable-area utilization: '
+                '${_formatNumber(validation['evaluation_score'])}%',
+              ),
+            if (errors is List)
+              ...errors.whereType<String>().map(
+                (message) => _validationMessage(message, isError: true),
+              ),
+            if (warnings is List)
+              ...warnings.whereType<String>().map(
+                (message) => _validationMessage(message),
+              ),
+            if (suggestions is List)
+              ...suggestions.whereType<String>().map(
+                (message) => _validationMessage(message),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _backendComparisonCard(Map<String, dynamic> comparison) {
+    final alternatives = comparison['alternatives'];
+    final reasons = comparison['recommendation_reasons'];
+    return Card(
+      color: AppTheme.surfaceColor,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Backend layout ranking',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 5),
+            Text(
+              comparison['recommended_layout_id'] is String
+                  ? 'Recommended: ${comparison['recommended_layout_id']}'
+                  : 'No valid layout could be recommended.',
+            ),
+            if (alternatives is List)
+              ...alternatives.whereType<Map>().map((item) {
+                final report = Map<String, dynamic>.from(item);
+                final metricsValue = report['metrics'];
+                final metrics = metricsValue is Map
+                    ? Map<String, dynamic>.from(metricsValue)
+                    : <String, dynamic>{};
+                final valid = report['is_valid'] == true;
+                return Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${report['layout_id'] ?? 'Layout'}'
+                        ' · ${valid ? 'valid' : 'invalid'}'
+                        '${report['layout_id'] == comparison['recommended_layout_id'] ? ' · recommended' : ''}',
+                        style: TextStyle(
+                          color: valid
+                              ? AppTheme.primaryColor
+                              : AppTheme.errorColor,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      Text(
+                        '${metrics['total_plots'] ?? 0} plots'
+                        ' · ${_formatNumber(metrics['total_plot_area'])} m²'
+                        ' · ${_formatNumber(metrics['buildable_area_utilization_percentage'])}% buildable utilization',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                      if (report['errors'] is List)
+                        ...(report['errors'] as List).whereType<String>().map(
+                          (message) =>
+                              _validationMessage(message, isError: true),
+                        ),
+                    ],
+                  ),
+                );
+              }),
+            if (reasons is List)
+              ...reasons.whereType<String>().map(_validationMessage),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _validationMessage(String message, {bool isError = false}) => Padding(
+    padding: const EdgeInsets.only(top: 4),
+    child: Text(
+      message,
+      style: TextStyle(
+        color: isError ? AppTheme.errorColor : AppTheme.secondaryColor,
+        fontSize: 12,
+      ),
+    ),
+  );
+
   Widget _layoutComparisonCard() {
     final optimization = _result.layout?['optimization_metrics'];
     if (optimization is! Map) return const SizedBox.shrink();
@@ -748,14 +1022,18 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
     style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
   );
 
-  Widget _errorCard(String error, {required VoidCallback onRetry}) {
+  Widget _errorCard(
+    String error, {
+    required VoidCallback onRetry,
+    bool busy = false,
+  }) {
     return Card(
       color: AppTheme.errorColor.withValues(alpha: 0.12),
       child: ListTile(
         title: Text(error, style: TextStyle(color: AppTheme.errorColor)),
         trailing: IconButton(
           tooltip: 'Retry',
-          onPressed: _isRegenerating ? null : onRetry,
+          onPressed: _isRegenerating || busy ? null : onRetry,
           icon: const Icon(Icons.refresh),
         ),
       ),
