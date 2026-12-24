@@ -1,8 +1,8 @@
 class AppConstants {
-  static const String appName = 'LandGen 3D';
+  static const String appName = 'VINYASA';
 
   static const String appTagline =
-      'Intelligent Land Subdivision and 3D Visualization';
+      'BEYOND THE BLUEPRINT';
 
   static const String appVersion = '1.0.0';
 

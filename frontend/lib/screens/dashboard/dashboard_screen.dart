@@ -35,7 +35,7 @@ class DashboardScreen extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(
         title: const Text(
-          'LANDGEN 3D',
+          AppConstants.appName,
           style: TextStyle(fontWeight: FontWeight.bold, letterSpacing: 1.5),
         ),
         actions: [
@@ -57,7 +57,7 @@ class DashboardScreen extends StatelessWidget {
               // ------------------------------------------------
 
               const Text(
-                'Welcome to LandGen 3D',
+                'Welcome to ${AppConstants.appName}',
                 style: TextStyle(
                   fontSize: 26,
                   fontWeight: FontWeight.bold,
