@@ -1,6 +1,6 @@
+
 import 'package:flutter/material.dart';
 
-import '../../core/theme/app_theme.dart';
 import '../../core/constants/app_constants.dart';
 import '../land_input/land_input_screen.dart';
 import '../csv_upload/csv_upload_screen.dart';
@@ -12,310 +12,466 @@ class DashboardScreen extends StatelessWidget {
   void _openLandInput(BuildContext context) {
     Navigator.push(
       context,
-      MaterialPageRoute(builder: (context) => const LandInputScreen()),
+      MaterialPageRoute(
+        builder: (_) => const LandInputScreen(),
+      ),
     );
   }
 
   void _openCsvUpload(BuildContext context) {
     Navigator.push(
       context,
-      MaterialPageRoute(builder: (context) => const CsvUploadScreen()),
+      MaterialPageRoute(
+        builder: (_) => const CsvUploadScreen(),
+      ),
     );
   }
 
   void _openMapSelection(BuildContext context) {
     Navigator.push(
       context,
-      MaterialPageRoute(builder: (context) => const MapSelectionScreen()),
+      MaterialPageRoute(
+        builder: (_) => const MapSelectionScreen(),
+      ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    const accent = Color(0xFF38D6B0);
+    const background = Color(0xFF0B1115);
+
     return Scaffold(
-      appBar: AppBar(
-        title: const Text(
-          'LANDGEN 3D',
-          style: TextStyle(fontWeight: FontWeight.bold, letterSpacing: 1.5),
-        ),
-        actions: [
-          IconButton(
-            onPressed: () {},
-            icon: const Icon(Icons.notifications_none_rounded),
-          ),
-          const SizedBox(width: 8),
-        ],
-      ),
+      backgroundColor: background,
       body: SafeArea(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // ------------------------------------------------
-              // WELCOME SECTION
-              // ------------------------------------------------
-
-              const Text(
-                'Welcome to LandGen 3D',
-                style: TextStyle(
-                  fontSize: 26,
-                  fontWeight: FontWeight.bold,
-                  color: AppTheme.textColor,
-                ),
-              ),
-
-              const SizedBox(height: 8),
-
-              const Text(
-                'Plan smarter. Subdivide better. Visualize in 3D.',
-                style: TextStyle(fontSize: 14, color: AppTheme.secondaryColor),
-              ),
-
-              const SizedBox(height: 28),
-
-              // ------------------------------------------------
-              // START NEW PROJECT CARD
-              // ------------------------------------------------
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(22),
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: [Color(0xFF176B57), Color(0xFF20B486)],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Icon(
-                      Icons.add_location_alt_rounded,
-                      size: 38,
-                      color: Colors.white,
-                    ),
-
-                    const SizedBox(height: 18),
-
-                    const Text(
-                      'Start a New Land Project',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
-                        color: Colors.white,
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 30),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 720),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // BRAND HEADER
+                  Row(
+                    children: [
+                      Container(
+                        height: 46,
+                        width: 46,
+                        decoration: BoxDecoration(
+                          gradient: const LinearGradient(
+                            colors: [
+                              Color(0xFF168F78),
+                              Color(0xFF38D6B0),
+                            ],
+                          ),
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: const Icon(
+                          Icons.architecture_rounded,
+                          color: Colors.white,
+                          size: 27,
+                        ),
                       ),
-                    ),
-
-                    const SizedBox(height: 8),
-
-                    const Text(
-                      'Enter your land details and generate an intelligent layout.',
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: Colors.white70,
-                        height: 1.5,
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              AppConstants.appName,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 21,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 2,
+                              ),
+                            ),
+                            const Text(
+                              'BEYOND THE BLUEPRINT',
+                              style: TextStyle(
+                                color: accent,
+                                fontSize: 9,
+                                letterSpacing: 2,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-
-                    const SizedBox(height: 20),
-
-                    SizedBox(
-                      height: 46,
-                      child: ElevatedButton(
-                        onPressed: () => _openLandInput(context),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.white,
-                          foregroundColor: const Color(0xFF176B57),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
+                      Container(
+                        padding: const EdgeInsets.all(11),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF172229),
+                          borderRadius: BorderRadius.circular(13),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.07),
                           ),
                         ),
-                        child: const Text(
-                          'Create New Project',
-                          style: TextStyle(fontWeight: FontWeight.bold),
+                        child: const Icon(
+                          Icons.grid_view_rounded,
+                          color: Colors.white70,
+                          size: 21,
                         ),
                       ),
+                    ],
+                  ),
+
+                  const SizedBox(height: 35),
+
+                  // WELCOME
+                  const Text(
+                    'YOUR LAND.',
+                    style: TextStyle(
+                      color: Colors.white70,
+                      fontSize: 13,
+                      letterSpacing: 3,
+                      fontWeight: FontWeight.w600,
                     ),
-                  ],
-                ),
-              ),
-
-              const SizedBox(height: 30),
-
-              // ------------------------------------------------
-              // PLANNING TOOLS
-              // ------------------------------------------------
-              const Text(
-                'Planning Tools',
-                style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.bold,
-                  color: AppTheme.textColor,
-                ),
-              ),
-
-              const SizedBox(height: 16),
-
-              // MANUAL INPUT
-              _buildToolCard(
-                context: context,
-                icon: Icons.edit_location_alt_rounded,
-                title: AppConstants.manualInput,
-                description: 'Enter land boundary details manually',
-                onTap: () => _openLandInput(context),
-              ),
-
-              // CSV UPLOAD
-              _buildToolCard(
-                context: context,
-                icon: Icons.upload_file_rounded,
-                title: AppConstants.csvUpload,
-                description: 'Upload survey coordinates using CSV',
-                onTap: () => _openCsvUpload(context),
-              ),
-
-              // MAP SELECTION
-              _buildToolCard(
-                context: context,
-                icon: Icons.map_rounded,
-                title: AppConstants.mapSelection,
-                description: 'Select your land area on a map',
-                onTap: () => _openMapSelection(context),
-              ),
-
-              const SizedBox(height: 20),
-
-              // ------------------------------------------------
-              // WORKSPACE
-              // ------------------------------------------------
-              const Text(
-                'Your Workspace',
-                style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.bold,
-                  color: AppTheme.textColor,
-                ),
-              ),
-
-              const SizedBox(height: 14),
-
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(22),
-                decoration: BoxDecoration(
-                  color: AppTheme.surfaceColor,
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: const Column(
-                  children: [
-                    Icon(
-                      Icons.folder_open_rounded,
-                      size: 42,
-                      color: AppTheme.secondaryColor,
+                  ),
+                  const SizedBox(height: 7),
+                  const Text(
+                    'Designed with intelligence.',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 27,
+                      fontWeight: FontWeight.w800,
+                      height: 1.2,
                     ),
+                  ),
+                  const SizedBox(height: 10),
+                  const Text(
+                    'Transform land boundaries into smarter '
+                    'development layouts.',
+                    style: TextStyle(
+                      color: Color(0xFF91A1A9),
+                      fontSize: 14,
+                      height: 1.6,
+                    ),
+                  ),
 
-                    SizedBox(height: 12),
+                  const SizedBox(height: 27),
 
-                    Text(
-                      'No projects yet',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                        color: AppTheme.textColor,
+                  // MAIN PROJECT CARD
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(22),
+                    decoration: BoxDecoration(
+                      gradient: const LinearGradient(
+                        colors: [
+                          Color(0xFF125B50),
+                          Color(0xFF137E6B),
+                          Color(0xFF164A48),
+                        ],
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                      ),
+                      borderRadius: BorderRadius.circular(23),
+                      border: Border.all(
+                        color: accent.withValues(alpha: 0.25),
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: accent.withValues(alpha: 0.08),
+                          blurRadius: 25,
+                          offset: const Offset(0, 10),
+                        ),
+                      ],
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment:
+                              MainAxisAlignment.spaceBetween,
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(
+                                  alpha: 0.13,
+                                ),
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                              child: const Icon(
+                                Icons.add_location_alt_rounded,
+                                color: Colors.white,
+                                size: 28,
+                              ),
+                            ),
+                            const Text(
+                              'SMART LAND PLANNING',
+                              style: TextStyle(
+                                color: Colors.white70,
+                                fontSize: 9,
+                                letterSpacing: 1.5,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 22),
+                        const Text(
+                          'Start a New\nLand Project',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 25,
+                            fontWeight: FontWeight.w800,
+                            height: 1.2,
+                          ),
+                        ),
+                        const SizedBox(height: 9),
+                        const Text(
+                          'Define your land. Set your requirements. '
+                          'Generate an intelligent subdivision.',
+                          style: TextStyle(
+                            color: Colors.white70,
+                            fontSize: 13,
+                            height: 1.5,
+                          ),
+                        ),
+                        const SizedBox(height: 22),
+                        SizedBox(
+                          width: double.infinity,
+                          height: 49,
+                          child: ElevatedButton(
+                            onPressed: () => _openLandInput(context),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: Colors.white,
+                              foregroundColor: const Color(0xFF116455),
+                              elevation: 0,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(13),
+                              ),
+                            ),
+                            child: const Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Text(
+                                  'Create New Project',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 14,
+                                  ),
+                                ),
+                                SizedBox(width: 9),
+                                Icon(Icons.arrow_forward_rounded, size: 19),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+
+                  const SizedBox(height: 32),
+
+                  // PLANNING TOOLS
+                  _sectionHeader(
+                    'Planning Tools',
+                    'Choose how to begin',
+                  ),
+                  const SizedBox(height: 16),
+
+                  _buildToolCard(
+                    icon: Icons.edit_location_alt_rounded,
+                    title: AppConstants.manualInput,
+                    description: 'Define land boundary coordinates manually',
+                    tag: 'MANUAL',
+                    onTap: () => _openLandInput(context),
+                  ),
+                  _buildToolCard(
+                    icon: Icons.upload_file_rounded,
+                    title: AppConstants.csvUpload,
+                    description: 'Import survey coordinates from a CSV file',
+                    tag: 'UPLOAD',
+                    onTap: () => _openCsvUpload(context),
+                  ),
+                  _buildToolCard(
+                    icon: Icons.map_outlined,
+                    title: AppConstants.mapSelection,
+                    description: 'Select and define your land on a map',
+                    tag: 'MAP',
+                    onTap: () => _openMapSelection(context),
+                  ),
+
+                  const SizedBox(height: 23),
+
+                  // WORKSPACE
+                  _sectionHeader(
+                    'Your Workspace',
+                    'Your project activity',
+                  ),
+                  const SizedBox(height: 15),
+
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: 27,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF141E24),
+                      borderRadius: BorderRadius.circular(19),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.07),
                       ),
                     ),
+                    child: Column(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(15),
+                          decoration: BoxDecoration(
+                            color: accent.withValues(alpha: 0.09),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(
+                            Icons.folder_open_rounded,
+                            size: 32,
+                            color: accent,
+                          ),
+                        ),
+                        const SizedBox(height: 13),
+                        const Text(
+                          'No projects yet',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 7),
+                        const Text(
+                          'Your created land projects will appear here.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: Color(0xFF91A1A9),
+                            fontSize: 12,
+                            height: 1.5,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
 
-                    SizedBox(height: 6),
+                  const SizedBox(height: 24),
 
-                    Text(
-                      'Your created land projects will appear here.',
-                      textAlign: TextAlign.center,
+                  const Center(
+                    child: Text(
+                      'VINYASA  •  BEYOND THE BLUEPRINT',
                       style: TextStyle(
-                        fontSize: 13,
-                        color: AppTheme.secondaryColor,
+                        color: Color(0xFF60717A),
+                        fontSize: 10,
+                        letterSpacing: 1.4,
                       ),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
         ),
       ),
     );
   }
 
-  // ------------------------------------------------------------
-  // PLANNING TOOL CARD
-  // ------------------------------------------------------------
+  Widget _sectionHeader(String title, String subtitle) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          title,
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 20,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          subtitle,
+          style: const TextStyle(
+            color: Color(0xFF81929A),
+            fontSize: 12,
+          ),
+        ),
+      ],
+    );
+  }
 
   Widget _buildToolCard({
-    required BuildContext context,
     required IconData icon,
     required String title,
     required String description,
-    VoidCallback? onTap,
+    required String tag,
+    required VoidCallback onTap,
   }) {
+    const accent = Color(0xFF38D6B0);
+
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
-        color: AppTheme.surfaceColor,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
+        color: const Color(0xFF141E24),
+        borderRadius: BorderRadius.circular(17),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.07),
+        ),
       ),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Row(
-            children: [
-              Container(
-                height: 48,
-                width: 48,
-                decoration: BoxDecoration(
-                  color: AppTheme.primaryColor.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(12),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(17),
+          child: Padding(
+            padding: const EdgeInsets.all(15),
+            child: Row(
+              children: [
+                Container(
+                  height: 49,
+                  width: 49,
+                  decoration: BoxDecoration(
+                    color: accent.withValues(alpha: 0.10),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Icon(
+                    icon,
+                    color: accent,
+                    size: 25,
+                  ),
                 ),
-                child: Icon(icon, color: AppTheme.primaryColor, size: 25),
-              ),
-
-              const SizedBox(width: 14),
-
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      style: const TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                        color: AppTheme.textColor,
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
-                    ),
-
-                    const SizedBox(height: 5),
-
-                    Text(
-                      description,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: AppTheme.secondaryColor,
+                      const SizedBox(height: 5),
+                      Text(
+                        description,
+                        style: const TextStyle(
+                          color: Color(0xFF91A1A9),
+                          fontSize: 11,
+                          height: 1.4,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-
-              const Icon(
-                Icons.arrow_forward_ios_rounded,
-                size: 15,
-                color: AppTheme.secondaryColor,
-              ),
-            ],
+                const SizedBox(width: 8),
+                const Icon(
+                  Icons.arrow_forward_ios_rounded,
+                  color: accent,
+                  size: 15,
+                ),
+              ],
+            ),
           ),
         ),
       ),
