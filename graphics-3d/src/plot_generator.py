@@ -7,7 +7,10 @@ from pathlib import Path
 
 import numpy as np
 import trimesh
-from .camera_utils import inspection_camera_views
+if __package__:
+    from .camera_utils import inspection_camera_views
+else:
+    from camera_utils import inspection_camera_views
 from shapely.geometry import (
     LineString,
     MultiPoint,
@@ -537,9 +540,7 @@ def load_layout_data(file_path):
         if len(boundary) < 3:
             raise ValueError("Each plot must have at least 3 coordinates")
         polygon = Polygon(boundary)
-        if not polygon.is_valid:
-            polygon = polygon.buffer(0)
-        if polygon.is_empty or polygon.area <= 0:
+        if polygon.is_empty or not polygon.is_valid or polygon.area <= 0:
             raise ValueError(f"Invalid plot geometry: {plot.get('plot_id')}")
         plot["polygon"] = polygon
 
@@ -560,9 +561,7 @@ def load_layout_data(file_path):
         else:
             raise ValueError(f"Unsupported geometry type: {field_name}")
 
-        if not result.is_valid:
-            result = result.buffer(0)
-        if result.is_empty or result.area <= 0:
+        if result.is_empty or not result.is_valid or result.area <= 0:
             raise ValueError(f"Invalid geometry: {field_name}")
         return result
 
@@ -629,9 +628,7 @@ def load_layout_data(file_path):
                 raise ValueError("Road geometry is missing")
             road_polygon = Polygon(boundary)
 
-        if not road_polygon.is_valid:
-            road_polygon = road_polygon.buffer(0)
-        if road_polygon.is_empty or road_polygon.area <= 0:
+        if road_polygon.is_empty or not road_polygon.is_valid or road_polygon.area <= 0:
             raise ValueError("Invalid road geometry")
 
         road["polygon"] = road_polygon
@@ -659,9 +656,7 @@ def load_layout_data(file_path):
     land_boundary = data.get("land_boundary", data.get("boundary"))
     if land_boundary:
         land_polygon = Polygon(land_boundary)
-        if not land_polygon.is_valid:
-            land_polygon = land_polygon.buffer(0)
-        if land_polygon.is_empty or land_polygon.area <= 0:
+        if land_polygon.is_empty or not land_polygon.is_valid or land_polygon.area <= 0:
             raise ValueError("Invalid land boundary")
         data["land_polygon"] = land_polygon
 
@@ -751,7 +746,9 @@ def parse_shared_areas(data):
             raise ValueError(f"Invalid {collection} geometry")
 
         counters[prefix] = counters.get(prefix, 0) + 1
-        area_id = item.get("area_id", item.get("id"))
+        area_id = item.get(
+            "area_id", item.get("common_area_id", item.get("id"))
+        )
         mesh_name = str(area_id) if area_id is not None else (
             f"{prefix}_{counters[prefix]:03d}"
         )
@@ -1696,10 +1693,15 @@ def create_road_network(roads):
         ):
             raise ValueError("Road elevation must be finite")
 
-        if not road_polygon.is_valid:
-            road_polygon = road_polygon.buffer(0)
-        if road_polygon.is_empty or road_polygon.area <= 0:
-            continue
+        if (
+            road_polygon.is_empty
+            or not road_polygon.is_valid
+            or road_polygon.area <= 0
+        ):
+            raise ValueError(
+                f"Invalid road geometry: "
+                f"{road.get('road_id', road.get('id', 'ROAD'))}"
+            )
 
         road_id = road.get("road_id", road.get("id", "ROAD"))
         roads_by_elevation.setdefault(elevation, []).append(
@@ -1931,10 +1933,8 @@ def generate_3d_layout(layout_data):
         if polygon is None:
             coordinates = plot.get("boundary", plot.get("coordinates"))
             polygon = Polygon(coordinates)
-            if not polygon.is_valid:
-                polygon = polygon.buffer(0)
 
-        if polygon.is_empty or polygon.area <= 0:
+        if polygon.is_empty or not polygon.is_valid or polygon.area <= 0:
             raise ValueError(f"Invalid plot geometry: {plot_id}")
 
         height = plot.get("height", 0.5)

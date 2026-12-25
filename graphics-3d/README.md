@@ -1,12 +1,13 @@
 # LANDGEN 3D Graphics Module
 
-## 1. Project Overview
+The graphics module reads validated local-metre land boundaries and optional
+layout data, builds 3D land and layout meshes, and exports GLB models. It
+supports single-land generation, multi-plot visualization, standalone use, and
+backend integration.
 
-The LANDGEN 3D Graphics Module converts validated land boundaries and multiple plot layouts into 3D models.
-
-It uses Python, Shapely and Trimesh to process polygon geometry, generate 3D meshes, visualize plot boundaries, create connected road networks and export models in GLB format.
-
-The module supports standalone usage and backend integration.
+It uses Python, Shapely and Trimesh to process polygon geometry, generate 3D
+meshes, visualize plot boundaries, create connected road networks, and export
+models in GLB format.
 
 ## 2. Features
 
@@ -210,6 +211,10 @@ Example building entries:
 ]
 ```
 
+All supplied polygons must already be valid. The loader rejects invalid land,
+plot, road, setback, building, and shared-area geometry instead of silently
+repairing it. Valid `MultiPolygon` shared areas retain all of their components.
+
 All coordinates use the local-metre coordinate system.
 
 ### Sample JSON files
@@ -228,7 +233,10 @@ Run the existing single-land workflow:
 python .\src\main.py --input-json rectangular_land.json --output-glb .\output\rectangular_land_model.glb
 ```
 
-A relative input filename is resolved under `samples`. The output path is resolved from the current working directory.
+A relative input filename is resolved under `samples`; the output path is
+resolved from the current working directory. With no arguments, the CLI uses
+`samples/backend_land.json` and writes the model to `output`. Generated meshes
+retain the source local-metre coordinate origin.
 
 The rotated backend layout can be validated separately:
 
@@ -447,9 +455,10 @@ output/
 
 ## 10. Backend Integration
 
-The backend starts `src/main.py` as a subprocess using the backend's Python interpreter and explicit JSON/GLB paths.
-
-It writes the input JSON to `samples/<land_id>.json`, then publishes the exported model as `output/<land_id>_model.glb`.
+The backend starts `src/main.py` as a subprocess using the backend's Python
+interpreter and explicit JSON/GLB paths. It writes the input JSON to
+`samples/<land_id>.json`, then publishes the exported model as
+`output/<land_id>_model.glb`.
 
 The API exposes model downloads at:
 
@@ -457,17 +466,28 @@ The API exposes model downloads at:
 /api/v1/lands/{land_id}/model
 ```
 
-See the backend README (`../backend/README.md`) for setup and endpoint details.
+See [the backend README](../backend/README.md) for setup and endpoint details.
 
-The existing single-land workflow uses a 0.5 metre extrusion thickness.
-Multiple plot layouts use the individual heights specified in their JSON input.
+Single-land generation uses a 0.5 metre base thickness. Optional backend
+layouts render the supplied plots, road, common areas, setbacks, and building
+height; subdivision remains the backend's responsibility. The multi-plot
+workflow uses the component heights specified in its JSON input.
+
+The `backend_land.json` sample preserves the backend's precise `boundary` and
+uses `land_boundary` for the separate 12 × 12 m multi-plot fixture. The graphics
+layout loader uses `land_boundary` when present; backend requests without that
+field use `boundary`.
 
 ### Coordinate and boundary conventions
 
 - Source coordinates use the `local_meters` X/Y plane. Z is elevation in metres.
-- Plot meshes are extruded from Z=0 to the configured plot height.
-- Plot boundaries are thin 0.04 m wide and 0.03 m high outlines that begin at
-  the plot top surface (Z=plot height). They are not ground-to-height walls.
+- In `src/plot_generator.py`, plot meshes are extruded from Z=0 to their
+  configured heights. Their boundary outlines are 0.04 m wide and 0.03 m high,
+  beginning at the plot top surface.
+- In the backend-integrated `src/main.py` layout workflow, plot surfaces sit on
+  the land base, with flat 0.15 m wide boundary overlays raised 0.0005 m above
+  those surfaces. An optional `building_height` extrudes each plot into a
+  building mass.
 - Land, plot, road, park, and building coordinates are preserved in the source
   X/Y origin. The single-land workflow no longer translates the polygon centroid.
 - Layout export rotates the complete scene from Z-up to the GLB Y-up convention.

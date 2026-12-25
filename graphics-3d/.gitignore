@@ -1,3 +1,5 @@
 .venv/
 __pycache__/
 *.pyc
+# Generated 3D models and validation outputs
+/output/

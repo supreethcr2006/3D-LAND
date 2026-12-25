@@ -1,0 +1,48 @@
+{
+  "rule_sets": [
+    {
+      "rule_set": "karnataka_2025_outside_lpa",
+      "label": "Karnataka 2025 - Outside declared LPA",
+      "scope": "karnataka_outside_lpa",
+      "status": "unverified_pending_source",
+      "government_source": null,
+      "mandatory_rules_applied": false,
+      "rule_version": null,
+      "reference_document": "docs/planning_rules/India_Karnataka_Residential_Layout_Planning_Rules_Copilot_Reference.pdf",
+      "rules": {}
+    },
+    {
+      "rule_set": "bengaluru_bda_declared_lpa",
+      "label": "Bengaluru / BDA declared LPA",
+      "scope": "bengaluru_bda_declared_lpa",
+      "status": "unverified_pending_source",
+      "government_source": null,
+      "mandatory_rules_applied": false,
+      "rule_version": null,
+      "reference_document": "docs/planning_rules/India_Karnataka_Residential_Layout_Planning_Rules_Copilot_Reference.pdf",
+      "rules": {}
+    },
+    {
+      "rule_set": "other_declared_lpa",
+      "label": "Other declared Local Planning Area",
+      "scope": "other_declared_lpa",
+      "status": "unverified_pending_source",
+      "government_source": null,
+      "mandatory_rules_applied": false,
+      "rule_version": null,
+      "reference_document": "docs/planning_rules/India_Karnataka_Residential_Layout_Planning_Rules_Copilot_Reference.pdf",
+      "rules": {}
+    },
+    {
+      "rule_set": "india_central",
+      "label": "India-wide central guidance / laws",
+      "scope": "india_central",
+      "status": "unverified_pending_source",
+      "government_source": null,
+      "mandatory_rules_applied": false,
+      "rule_version": null,
+      "reference_document": "docs/planning_rules/India_Karnataka_Residential_Layout_Planning_Rules_Copilot_Reference.pdf",
+      "rules": {}
+    }
+  ]
+}

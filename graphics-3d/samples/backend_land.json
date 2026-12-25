@@ -1,1 +1,118 @@
-﻿{"schema_version":"1.0","land_id":"LAND_SAMPLE","coordinate_system":"local_meters","coordinate_order":"x_y","units":"meters","land_boundary":[[0.0,0.0],[12.0,0.0],[12.0,12.0],[0.0,12.0],[0.0,0.0]],"boundary":[[0.0,0.0],[12.0,0.0],[12.0,12.0],[0.0,12.0],[0.0,0.0]],"land_area":144.0,"perimeter":48.0,"road":{"width":2.0,"area":24.0,"geometry":{"type":"Polygon","coordinates":[[[12.0,5.0],[0.0,5.0],[0.0,7.0],[12.0,7.0],[12.0,5.0]]]}},"setbacks":{"distance":1.0,"area":40.0,"geometry":{"type":"MultiPolygon","coordinates":[[[[12.0,12.0],[12.0,7.0],[11.0,7.0],[11.0,11.0],[1.0,11.0],[1.0,7.0],[0.0,7.0],[0.0,12.0],[12.0,12.0]]],[[[12.0,0.0],[0.0,0.0],[0.0,5.0],[1.0,5.0],[1.0,1.0],[11.0,1.0],[11.0,5.0],[12.0,5.0],[12.0,0.0]]]]},"full_setback_zone_geometry":{"type":"Polygon","coordinates":[[[0.0,12.0],[12.0,12.0],[12.0,0.0],[0.0,0.0],[0.0,12.0]],[[11.0,1.0],[11.0,11.0],[1.0,11.0],[1.0,1.0],[11.0,1.0]]]}},"buildable_area":80.0,"buildable_geometry":{"type":"MultiPolygon","coordinates":[[[[1.0,5.0],[11.0,5.0],[11.0,1.0],[1.0,1.0],[1.0,5.0]]],[[[1.0,11.0],[11.0,11.0],[11.0,7.0],[1.0,7.0],[1.0,11.0]]]]},"plots":[{"plot_id":"PLOT_001","width":4.0,"length":3.0,"area":12.0,"perimeter":14.0,"boundary":[[5.0,1.0],[5.0,4.0],[1.0,4.0],[1.0,1.0]]},{"plot_id":"PLOT_002","width":4.0,"length":3.0,"area":12.0,"perimeter":14.0,"boundary":[[9.0,1.0],[9.0,4.0],[5.0,4.0],[5.0,1.0]]},{"plot_id":"PLOT_003","width":4.0,"length":3.0,"area":12.0,"perimeter":14.0,"boundary":[[5.0,7.0],[5.0,10.0],[1.0,10.0],[1.0,7.0]]},{"plot_id":"PLOT_004","width":4.0,"length":3.0,"area":12.0,"perimeter":14.0,"boundary":[[9.0,7.0],[9.0,10.0],[5.0,10.0],[5.0,7.0]]}],"total_plots":4,"total_plot_area":48.0,"unused_area":32.0,"utilization_percentage":33.33333333333333,"buildable_utilization_percentage":60.0,"selected_orientation":"rotated","optimization_metrics":{"normal_plot_count":3,"rotated_plot_count":4,"normal_plot_area":36.0,"rotated_plot_area":48.0,"normal_unused_buildable_area":44.0,"rotated_unused_buildable_area":32.0,"normal_land_utilization_percentage":25.0,"rotated_land_utilization_percentage":33.33333333333333,"selected_orientation":"rotated","selected_plot_count":4,"selected_total_plot_area":48.0,"selected_unused_area":32.0,"selected_utilization_percentage":33.33333333333333,"selected_layout_valid":true,"selection_scope":"normal_or_90_degree_rotation"},"area_accounting":"land_area = road_area + setback_only_area + buildable_area; buildable_area = total_plot_area + unused_area"}
+{
+  "schema_version": "1.0",
+  "land_id": "LAND_BACKEND_001",
+  "name": "Backend Test Land",
+  "coordinate_system": "local_meters",
+  "coordinate_order": "x_y",
+  "units": "meters",
+  "boundary": [
+    [0.0, 0.0],
+    [10.8528026594, 0.0000004228],
+    [10.8528000729, 11.0629643554],
+    [0.0000017242, 11.0629639326],
+    [0.0, 0.0]
+  ],
+  "land_boundary": [
+    [0.0, 0.0],
+    [12.0, 0.0],
+    [12.0, 12.0],
+    [0.0, 12.0],
+    [0.0, 0.0]
+  ],
+  "land_area": 144.0,
+  "perimeter": 48.0,
+  "road": {
+    "width": 2.0,
+    "area": 24.0,
+    "geometry": {
+      "type": "Polygon",
+      "coordinates": [
+        [[12.0, 5.0], [0.0, 5.0], [0.0, 7.0], [12.0, 7.0], [12.0, 5.0]]
+      ]
+    }
+  },
+  "setbacks": {
+    "distance": 1.0,
+    "area": 40.0,
+    "geometry": {
+      "type": "MultiPolygon",
+      "coordinates": [
+        [[[12.0, 12.0], [12.0, 7.0], [11.0, 7.0], [11.0, 11.0], [1.0, 11.0], [1.0, 7.0], [0.0, 7.0], [0.0, 12.0], [12.0, 12.0]]],
+        [[[12.0, 0.0], [0.0, 0.0], [0.0, 5.0], [1.0, 5.0], [1.0, 1.0], [11.0, 1.0], [11.0, 5.0], [12.0, 5.0], [12.0, 0.0]]]
+      ]
+    },
+    "full_setback_zone_geometry": {
+      "type": "Polygon",
+      "coordinates": [
+        [[0.0, 12.0], [12.0, 12.0], [12.0, 0.0], [0.0, 0.0], [0.0, 12.0]],
+        [[11.0, 1.0], [11.0, 11.0], [1.0, 11.0], [1.0, 1.0], [11.0, 1.0]]
+      ]
+    }
+  },
+  "buildable_area": 80.0,
+  "buildable_geometry": {
+    "type": "MultiPolygon",
+    "coordinates": [
+      [[[1.0, 5.0], [11.0, 5.0], [11.0, 1.0], [1.0, 1.0], [1.0, 5.0]]],
+      [[[1.0, 11.0], [11.0, 11.0], [11.0, 7.0], [1.0, 7.0], [1.0, 11.0]]]
+    ]
+  },
+  "plots": [
+    {
+      "plot_id": "PLOT_001",
+      "width": 4.0,
+      "length": 3.0,
+      "area": 12.0,
+      "perimeter": 14.0,
+      "boundary": [[5.0, 1.0], [5.0, 4.0], [1.0, 4.0], [1.0, 1.0]]
+    },
+    {
+      "plot_id": "PLOT_002",
+      "width": 4.0,
+      "length": 3.0,
+      "area": 12.0,
+      "perimeter": 14.0,
+      "boundary": [[9.0, 1.0], [9.0, 4.0], [5.0, 4.0], [5.0, 1.0]]
+    },
+    {
+      "plot_id": "PLOT_003",
+      "width": 4.0,
+      "length": 3.0,
+      "area": 12.0,
+      "perimeter": 14.0,
+      "boundary": [[5.0, 7.0], [5.0, 10.0], [1.0, 10.0], [1.0, 7.0]]
+    },
+    {
+      "plot_id": "PLOT_004",
+      "width": 4.0,
+      "length": 3.0,
+      "area": 12.0,
+      "perimeter": 14.0,
+      "boundary": [[9.0, 7.0], [9.0, 10.0], [5.0, 10.0], [5.0, 7.0]]
+    }
+  ],
+  "total_plots": 4,
+  "total_plot_area": 48.0,
+  "unused_area": 32.0,
+  "utilization_percentage": 33.33333333333333,
+  "buildable_utilization_percentage": 60.0,
+  "selected_orientation": "rotated",
+  "optimization_metrics": {
+    "normal_plot_count": 3,
+    "rotated_plot_count": 4,
+    "normal_plot_area": 36.0,
+    "rotated_plot_area": 48.0,
+    "normal_unused_buildable_area": 44.0,
+    "rotated_unused_buildable_area": 32.0,
+    "normal_land_utilization_percentage": 25.0,
+    "rotated_land_utilization_percentage": 33.33333333333333,
+    "selected_orientation": "rotated",
+    "selected_plot_count": 4,
+    "selected_total_plot_area": 48.0,
+    "selected_unused_area": 32.0,
+    "selected_utilization_percentage": 33.33333333333333,
+    "selected_layout_valid": true,
+    "selection_scope": "normal_or_90_degree_rotation"
+  },
+  "area_accounting": "land_area = road_area + setback_only_area + buildable_area; buildable_area = total_plot_area + unused_area"
+}

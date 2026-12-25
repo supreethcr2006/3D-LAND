@@ -55,12 +55,38 @@ def load_land_data(file_path):
     if polygon.area <= 0:
         raise ValueError("Land area must be greater than zero.")
 
+    layout_polygon = polygon
+    layout_boundary = data.get("land_boundary")
+    if layout_boundary is not None:
+        if not isinstance(layout_boundary, list) or len(layout_boundary) < 4:
+            raise ValueError("Land boundary must contain at least 4 points.")
+        try:
+            layout_points = [
+                (float(point[0]), float(point[1]))
+                for point in layout_boundary
+            ]
+        except (TypeError, ValueError, IndexError):
+            raise ValueError("Invalid land boundary coordinate format.")
+
+        layout_polygon = Polygon(layout_points)
+        if layout_polygon.is_empty or not layout_polygon.is_valid:
+            raise ValueError("Invalid land boundary.")
+        if layout_polygon.area <= 0:
+            raise ValueError("Land area must be greater than zero.")
+
     return {
         "land_id": data.get("land_id", "UNKNOWN"),
         "name": data.get("name", "Land Parcel"),
         "coordinates": points,
         "polygon": polygon,
+        "layout_polygon": layout_polygon,
         "area": polygon.area,
         "perimeter": polygon.length,
-        "bounds": polygon.bounds
+        "bounds": polygon.bounds,
+        "plots": data.get("plots", []),
+        "road": data.get("road"),
+        "common_areas": data.get("common_areas", []),
+        "setbacks": data.get("setbacks"),
+        "extrusion_height": data.get("extrusion_height", 0.5),
+        "building_height": data.get("building_height"),
     }

@@ -5,9 +5,10 @@
 Phase 3 graphics implementation is ready for integration review. The handoff
 describes the implementation currently in `src/plot_generator.py`, the camera
 utilities, README, samples, tests, and the advanced Blender validation output.
-The requested end-to-end integration against the current backend/ML producer
-is not verified: this checkout contains no subdivision generator or actual
-backend/ML-generated layout JSON. See the integration status below.
+An actual backend-generated layout has been passed through the Phase 3
+generator, GLB reload, browser viewer, and Blender. The backend model route
+now dispatches valid plot layouts to the Phase 3 generator while retaining
+legacy generation for boundary-only and global-height Phase 2 inputs.
 
 ## Implemented graphics capabilities
 
@@ -325,99 +326,106 @@ Existing sample JSON files require no migration. The single-land
 and `boundary`); multi-plot generation is provided by
 `src.plot_generator.generate_layout(input_file, output_file)`.
 
-## Current backend-to-graphics integration status (2026-12-21)
+## Current backend-to-graphics integration status (2026-12-25)
 
-### Backend and ML implementation found in this repository
+### Backend JSON contract verified
 
-The checked-in `backend/app/main.py` exposes health/root endpoints and two
-boundary-validation endpoints:
+The actual automatic-planning path in `backend/app/main.py` calls
+`generate_intelligent_layouts()` and serializes the selected document through
+`export_land_layout_json()`. The generated graphics document uses
+`coordinate_system: "local_meters"`, `units: "meters"`, X/Y coordinate order,
+a closed land boundary, plots with IDs and boundaries, a singular legacy
+`road` GeoJSON object, and `common_areas` records with `common_area_id`.
+Geographic request coordinates are converted to local metres by the backend;
+the graphics parser consumes the resulting metre coordinates without another
+projection or axis conversion.
 
-- `POST /api/v1/boundaries/validate` accepts `coordinates` as at least four
-  finite `[longitude, latitude]` pairs, plus supported `coordinate_system`
-  and `crs` values. Extra JSON fields are forbidden.
-- `POST /api/v1/boundaries/upload` accepts CSV with longitude,latitude rows.
-- Both return only `area`, `perimeter`, and `bounding_box`; neither returns
-  boundary coordinates or a subdivision layout.
+The actual JSON used for this check is
+`output/vinyasa_final_integration_20261225/backend_samples/vinyasa-backend-auto-20261225.json`.
+It parsed as **56 plots, 1 road, 1 shared area, 0 buildings, and no terrain**.
+The land is approximately 60.11 x 39.81 metres. The backend's shared-area ID
+`PARK_001` exposed a graphics parser gap: `parse_shared_areas()` previously
+ignored `common_area_id`. The parser now accepts that existing backend field
+as an ID alias, and a focused regression test covers it. No backend JSON
+contract was changed.
 
-`backend/app/geometry.py` uses Shapely to validate a polygon and calculate
-planar measurements. The backend README explicitly states that it does not
-project EPSG:4326 coordinates or calculate geodesic measurements, so these
-measurements are in degrees/square degrees. The `landgen-3d/` directory has no
-tracked ML source files. No checked-in backend route, command, or service in
-this repository emits plots, roads, shared areas, buildings, or terrain.
+### Actual graphics generation and viewer check
 
-This is not the graphics input contract: `load_layout_data()` requires
-`coordinate_system: "local_meters"`, `units: "meters"`, and a `plots` list.
-Graphics consumes local `[x, y]` metre coordinates and does not infer a local
-projection from longitude/latitude. Therefore the current validation API
-response cannot be passed directly to `generate_layout()` and cannot supply
-the missing subdivision geometries.
+The actual JSON was passed to the production multi-plot entry point
+`src.plot_generator.generate_layout(input_file, output_file)`. The resulting
+GLB is
+`output/vinyasa_final_integration_20261225/phase3_glb/actual_backend_automatic_layout_idfix.glb`.
+It reloaded through Trimesh with **117 scene meshes**, including all 56 plots,
+`ROAD_NETWORK_ROAD_BACKEND_1`, and the preserved `PARK_001` mesh. A separate
+new file was used; the earlier integration GLB and existing validation
+artifacts were not overwritten.
 
-The production multi-plot entry point is
-`src.plot_generator.generate_layout(input_file, output_file)`. It writes and
-validates a Y-up GLB at the caller-supplied `output_file`; there is no fixed
-default output location. A future integration run should use a new path under
-`graphics-3d/output/` and must not overwrite an existing validation asset.
+The browser harness passed **24 checks** against this GLB, including camera
+presets, projection switching, rotation, pan, zoom/reset, plot selection and
+restoration, road/shared-area identification, replacing the loaded GLB with a
+different valid GLB, and reporting an expected missing-file error without
+crashing. The viewer listed 58 selectable objects and displayed `PARK_001`.
+At a 375-pixel viewport, the page and viewer had no horizontal overflow.
+Building-selection checks do not apply to this backend output because it
+contains no buildings.
 
-### Existing fixture compatibility (not an end-to-end backend result)
+Blender 5.3.0 imported the generated GLB and rendered top, isometric, and side
+views. The top and isometric images were inspected; the side view is nearly
+edge-on as expected for this flat layout with no buildings or terrain. The
+saved `.blend` reopened successfully with **121 objects, 117 meshes, and 3
+cameras**.
 
-The tracked `samples/backend_land.json` is a backend-shaped layout fixture
-with local-metre coordinates, four plot IDs and boundaries, one GeoJSON
-`road.geometry`, setbacks, buildable geometry, and optimization metrics. It
-has no buildings, shared areas, or terrain. The current backend code does not
-emit this file, and its provenance as output from a runnable backend/ML
-producer cannot be verified from this checkout; it is not counted as actual
-backend-generated output.
+### Remaining integration gap and constraints
 
-Focused graphics checks against that fixture passed: `python -m pytest -q
-tests -k backend` reported **3 passed, 129 deselected**. These tests parse its
-four plots and one road and export/reload a 12-object GLB in a pytest temporary
-directory. This verifies fixture-level graphics compatibility only. No
-GLB was generated or claimed for current backend output.
+`backend/app/graphics_integration.py` now dispatches valid nonempty plot lists
+to `graphics-3d/src/phase3_cli.py`, which calls
+`src.plot_generator.generate_layout()`. Boundary-only inputs and older
+global-`building_height` layouts without explicit building records still use
+the legacy `graphics-3d/src/main.py` path, preserving its building-mass
+behavior. A backend API test exercises automatic planning through the Phase 3
+CLI and reloads the generated GLB; boundary-only and global-height tests
+verify legacy dispatch.
 
-The end-to-end completion condition remains blocked. No actual current
-backend/ML output file was available, so browser inspection and Blender
-rendering of such an output could not be performed. Browser and Blender
-results elsewhere in this handoff refer to graphics validation layouts, not
-to a backend-generated subdivision.
+The exercised layout contains no building or terrain data, so it does not
+validate backend generation of buildings, floors, roofs, or terrain. The
+registry entries in `backend/planning_rules/registry.json` are all
+`unverified_pending_source`, have no government source, and apply no mandatory
+rules. The ML evaluation metrics are explicitly measured against a synthetic
+geometry objective, not real-world preference or legal compliance.
 
-Yoshitha or Supreeth must provide the runnable subdivision producer/service
-and its invocation/dependencies, one output JSON generated by that producer,
-the CRS-to-local-metre transformation contract (CRS, origin, axis order, and
-units), and expected IDs/object counts. Then the actual output can be passed
-through `generate_layout()` and validated in the viewer and Blender.
+No `.env` is present and Flutter/Dart are unavailable on PATH. Consequently,
+live Supabase/database/RLS/storage checks and Flutter build/runtime checks
+were not performed. No live database writes were attempted.
 
 ## Verification record
 
-- Complete graphics suite after this follow-up: **132 passed**.
-- Python compilation: `python -m compileall -q src tests` passed.
-- Backend suite: `python -m pytest -q tests` from `backend/` reported **38
-  passed**. Pytest emitted a Starlette deprecation warning about using
-  `httpx` with `starlette.testclient`; no tests failed.
-- `git diff --check` passed after the handoff update.
-- Representative rectangular, irregular, large, shared-area, backend,
-  terrain, roads, multi-floor buildings, slabs, and roofs were exported and
-  reloaded with Trimesh; names/counts, transformed bounds, colors, and PBR
-  categories were checked.
-- Advanced building GLB: 16 scene meshes; roof/slab names and dimensions,
-  plot placement, non-overlap, finite/nondegenerate geometry, and roof/slab
-  vertex colors were checked.
-- Blender 5.3.0 generated top, isometric, and side renders at 1280x960 and
-  saved the editable project. The render images were inspected and the
-  `.blend` reopened successfully.
-- Browser harness: 28 checks passed for both the existing advanced
-  multi-floor GLB and the production-generated layout with plots, buildings,
-  roads, and a shared area. Seventeen checks passed for an irregular land GLB
-  and a large layout with no selectable metadata.
-- Browser interactions were exercised for mouse rotation, right-drag pan,
-  wheel zoom, reset, projected mesh selection, and local file input. The
-  browser loaded a texture-embedded GLB and displayed its image texture.
-- Texture tests cover relative paths, validation failures, UV generation,
-  category PBR/image embedding and reload, terrain texture support, and
-  preservation of watertight plot geometry.
-- Blender 5.3.0 imported the temporary textured GLB, rendered top/isometric/
-  side PNGs, and saved an editable `.blend`. The renders were inspected; the
-  project reopened with 10 objects and 3 cameras.
+- Backend: `python -B -m pytest -q tests` from `backend` — **241 passed**,
+  with one Starlette/httpx deprecation warning.
+- ML: `python -B -m pytest -q ml/tests` from the repository root —
+  **12 passed**.
+- Graphics: `python -B -m pytest -q tests` from `graphics-3d` —
+  **144 passed**.
+- Python syntax check: AST parsing passed for **49** backend, ML, and
+  graphics source/test files.
+- Browser viewer integration page — **24 checks passed**, including loading
+  the Phase 3 GLB, switching to the legacy GLB, interactions, selection, and
+  missing-file handling.
+- Focused backend dispatch/legacy route checks — **2 passed**.
+- Flutter/Dart formatting, analysis, and tests were not run because the SDK
+  is unavailable; live Supabase checks were not run because credentials and
+  authorization are unavailable.
+- The backend route test verifies JSON response metadata, Phase 3 dispatch,
+  plot/road/park scene names, GLB reload, and the downloadable GLB response.
+  Invalid layouts are rejected without creating artifacts.
+- Unstaged `git diff --check` passed. The staged merge diff's check still
+  reports trailing whitespace in eight incoming PDF, log, and CSV files; those
+  incoming files were left untouched.
+- The actual backend JSON-to-GLB reload verified object names and geometry
+  bounds. The legacy backend-generated GLB was also used as the alternate
+  valid GLB in the browser reload test.
+- Existing Phase 3 tests and prior validation continue to cover buildings,
+  floor slabs, roofs, terrain, PBR materials, textures, and GLB export. Those
+  features were not all present in this backend-generated sample.
 
 ## Viewer and texture limitations
 
@@ -437,17 +445,16 @@ through `generate_layout()` and validated in the viewer and Blender.
 
 ### Backend team
 
-1. Provide or identify the actual ML/subdivision generator or service and
-   produce a representative JSON file from it. The current checked-in backend
-   validates boundaries only; no current backend-to-subdivision output exists
-   in this repository.
-2. Define where/how longitude/latitude is projected into the local metre
-   coordinate frame, including CRS, origin, axis order, and units. Do not send
-   raw EPSG:4326 coordinates to the graphics parser.
-3. Confirm which graphics entry point the integration invokes. `src/main.py`
-   is the single-land CLI; multi-plot layouts use
-   `src.plot_generator.generate_layout()`. Agree whether a wrapper/CLI is
-   needed rather than relying on a Python `-c` invocation.
+1. Production wiring from automatic-planning responses to the Phase 3
+   multi-plot generator is implemented and verified by the backend route test.
+   Valid nonempty plot layouts use the Phase 3 CLI adapter; boundary-only and
+   older global-`building_height` inputs retain the legacy path.
+2. Document the projection/origin used for geographic requests and preserve
+   the serialized `local_meters` X/Y coordinates. Do not send raw EPSG:4326
+   coordinates to the graphics parser or apply a second projection.
+3. Keep the current entry-point split: `src/main.py` is the single-land CLI;
+   multi-plot layouts use `src/phase3_cli.py`, which calls
+   `src.plot_generator.generate_layout()`.
 4. Confirm the producer's exact land and road shape. The graphics loader
    accepts `land_boundary`/`boundary`, and its legacy top-level `road.geometry`
    GeoJSON path is distinct from the `roads` list's `boundary`/`coordinates`/
@@ -480,8 +487,12 @@ through `generate_layout()` and validated in the viewer and Blender.
 
 ## Current worktree note
 
-At the start of this verification, the current branch was `vamshi`. Existing
-modifications in the graphics README, handoff, parser, and tests, along with
-untracked recovery/generated files and viewer assets, were preserved. No
-backend or graphics source changes were made for this integration check. No
-commit, push, merge, or branch switch was performed.
+At the latest read-only status check, the branch remained `vamshi` at
+`c4488eb`, with `MERGE_HEAD` at `f7690e6` and no unmerged index entries.
+There were 277 staged paths, 14 unstaged paths, and 23 untracked paths; all
+were preserved. The untracked `src/phase3_cli.py` is referenced by backend
+dispatch; it must be included in the eventual merge result or the dispatched
+route will fail after merge finalization. The staged merge diff still has
+whitespace warnings in eight incoming PDF, log, and CSV files, which were left
+untouched. Integration artifacts remain in the dated output directory above.
+No commit, push, merge finalization, or branch switch was performed.

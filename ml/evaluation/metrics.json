@@ -1,0 +1,17 @@
+{
+  "evaluation_type": "independent_synthetic_candidate_pair_comparison",
+  "seed": 7319,
+  "candidate_pairs_requested": 1000,
+  "candidate_pairs_evaluated": 1000,
+  "candidate_pairs_skipped_no_valid_candidate": 0,
+  "legacy_baseline_agreement": 0.778,
+  "mean_ranker_utility": 0.7361068705797278,
+  "mean_legacy_baseline_utility": 0.733973163281717,
+  "mean_utility_delta_vs_legacy_baseline": 0.0021337072980107674,
+  "invalid_candidate_selections": 0,
+  "training_data_used": false,
+  "learned_ranker_used": false,
+  "accuracy_metric": null,
+  "government_compliance_claim": false,
+  "note": "This is a deterministic synthetic scenario comparison of a hand-specified utility ranker and the legacy geometry baseline. The candidates are not planner-reviewed layouts, so agreement and utility scores do not establish real-world preference quality or government compliance."
+}

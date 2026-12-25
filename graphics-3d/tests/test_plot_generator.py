@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import trimesh
 
-from src.plot_generator import (
+from plot_generator import (
     load_layout_data,
     generate_3d_layout,
     get_scene_inspection_views,
@@ -143,6 +143,29 @@ def test_load_multiple_plots_and_roads():
 
     assert len(layout["plots"]) == 4
     assert len(layout["roads"]) == 2
+
+
+def test_load_rejects_invalid_plot_geometry_without_repairing(tmp_path):
+    invalid_plot = {
+        "plot_id": "PLOT_INVALID",
+        "boundary": [[0, 0], [10, 10], [0, 10], [10, 0], [0, 0]],
+    }
+    layout = _building_layout([], plots=[invalid_plot])
+
+    with pytest.raises(ValueError, match="Invalid plot geometry"):
+        load_layout_data(_write_layout(tmp_path, layout))
+
+
+def test_load_rejects_invalid_land_boundary_without_repairing(tmp_path):
+    layout = {
+        "coordinate_system": "local_meters",
+        "units": "meters",
+        "land_boundary": [[0, 0], [10, 10], [0, 10], [10, 0], [0, 0]],
+        "plots": [],
+    }
+
+    with pytest.raises(ValueError, match="Invalid land boundary"):
+        load_layout_data(_write_layout(tmp_path, layout))
 
 
 def test_plot_boundary_sits_on_top_of_plot_surface():
@@ -296,7 +319,7 @@ def test_export_glb_rejects_non_scene_input(tmp_path):
 def test_export_glb_failure_preserves_existing_destination_and_cleans_stage(
     tmp_path, monkeypatch
 ):
-    import src.plot_generator as plot_generator
+    import plot_generator
 
     scene = generate_3d_layout(load_layout_data(SAMPLE_FILE))
     output_file = tmp_path / "existing.glb"
@@ -1037,6 +1060,28 @@ def test_shared_areas_load_as_valid_individual_polygons():
     ]
     assert layout["shared_areas"][0]["polygon"].area == pytest.approx(70)
     assert layout["shared_areas"][1]["polygon"].area == pytest.approx(60)
+
+
+def test_backend_common_area_id_is_preserved_in_scene(tmp_path):
+    layout = {
+        "coordinate_system": "local_meters",
+        "units": "meters",
+        "land_boundary": [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]],
+        "plots": [],
+        "common_areas": [
+            {
+                "common_area_id": "PARK_001",
+                "type": "park",
+                "boundary": [[1, 1], [4, 1], [4, 4], [1, 4], [1, 1]],
+            }
+        ],
+    }
+    layout_file = _write_layout(tmp_path, layout)
+    parsed_layout = load_layout_data(layout_file)
+    scene = generate_3d_layout(parsed_layout)
+
+    assert parsed_layout["shared_areas"][0]["mesh_name"] == "PARK_001"
+    assert "PARK_001" in scene.geometry
 
 
 def test_shared_area_mesh_names_colors_and_coordinates():
@@ -2418,7 +2463,7 @@ def test_inspection_camera_rejects_invalid_framing_inputs(
     bounds, margin, aspect_ratio, error_message
 ):
     with pytest.raises(ValueError, match=error_message):
-        from src.camera_utils import inspection_camera_views
+        from camera_utils import inspection_camera_views
 
         inspection_camera_views(
             bounds, margin=margin, aspect_ratio=aspect_ratio
