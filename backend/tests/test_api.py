@@ -53,6 +53,26 @@ def test_health_is_healthy():
     assert response.json() == {"status": "healthy"}
 
 
+def test_readiness_reports_missing_database_configuration(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    response = client.get("/ready")
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Project database is unavailable."}
+
+
+def test_readiness_checks_database_connectivity(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("DATABASE_URL", "sqlite://")
+
+    response = client.get("/ready")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ready", "database": "available"}
+
+
 def test_openapi_documents_boundary_routes_and_supported_metadata():
     response = client.get("/openapi.json")
     assert response.status_code == 200
@@ -184,17 +204,134 @@ def test_recommendation_endpoint_rejects_when_no_plot_fits_without_count_rule():
     assert "No plots" in response.json()["detail"]
 
 
-def test_plot_area_constraints_require_subdivision_dimensions(artifact_directories):
+def test_plot_area_constraints_use_automatic_planning_when_dimensions_are_omitted(
+    artifact_directories,
+):
     response = client.post(
         "/api/v1/lands",
-        json={"coordinates": RECTANGLE, "min_plot_area": 25},
+        json={
+            "coordinates": RECTANGLE,
+            "min_plot_area": 25,
+            "planning_mode": "automatic",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["layout"]["plots"]
+    assert result["layout"]["automatic_planning"]["candidate_count"] > 0
+    assert result["layout"]["automatic_planning"]["alternatives"]
+    assert all(
+        alternative["layout"]["plots"]
+        for alternative in result["layout"]["automatic_planning"]["alternatives"]
+    )
+    samples_dir, output_dir = artifact_directories
+    assert len(list(samples_dir.glob("*.json"))) == 1
+    assert len(list(output_dir.glob("*_model.glb"))) == 1
+
+
+def test_automatic_recommendations_work_without_manual_dimensions():
+    response = client.post(
+        "/api/v1/lands/recommendations",
+        json={
+            "coordinates": RECTANGLE,
+            "name": "Automatic parcel",
+            "planning_mode": "automatic",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["layout"]["plots"]
+    assert result["automatic_planning"]["selected_candidate_id"]
+    assert result["candidate_alternatives"]
+    assert result["recommendation"]["optimization_objective"] == (
+        "balanced_development"
+    )
+
+
+def test_csv_upload_uses_automatic_planning_and_objective_without_dimensions(
+    artifact_directories,
+):
+    response = client.post(
+        "/api/v1/lands/upload",
+        files={"file": ("boundary.csv", RECTANGLE_CSV)},
+        data={
+            "planning_mode": "automatic",
+            "optimization_objective": "green_development",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["layout"]["plots"]
+    assert result["layout"]["optimization_objective"] == "green_development"
+    assert (
+        result["layout"]["automatic_planning"]["optimization_objective"]
+        == "green_development"
+    )
+    samples_dir, output_dir = artifact_directories
+    assert len(list(samples_dir.glob("*.json"))) == 1
+    assert len(list(output_dir.glob("*_model.glb"))) == 1
+
+
+def test_professional_mode_requires_manual_plot_dimensions():
+    response = client.post(
+        "/api/v1/lands",
+        json={
+            "coordinates": RECTANGLE,
+            "planning_mode": "professional",
+        },
     )
 
     assert response.status_code == 422
-    assert "Plot dimensions are required" in response.json()["detail"]
+    assert "Professional planning requires" in response.json()["detail"]
+
+
+def test_boundary_only_mode_preserves_single_land_generation(artifact_directories):
+    response = client.post(
+        "/api/v1/lands",
+        json={
+            "coordinates": RECTANGLE,
+            "planning_mode": "boundary_only",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["layout"] is None
     samples_dir, output_dir = artifact_directories
-    assert list(samples_dir.iterdir()) == []
-    assert list(output_dir.iterdir()) == []
+    assert len(list(samples_dir.glob("*.json"))) == 1
+    assert len(list(output_dir.glob("*_model.glb"))) == 1
+
+
+def test_boundary_only_mode_rejects_plot_dimensions():
+    response = client.post(
+        "/api/v1/lands",
+        json={
+            "coordinates": RECTANGLE,
+            "planning_mode": "boundary_only",
+            "plot_width": 8,
+            "plot_length": 12,
+        },
+    )
+
+    assert response.status_code == 422
+    assert "cannot include plot dimensions" in response.json()["detail"]
+
+
+def test_boundary_only_mode_rejects_layout_recommendations():
+    response = client.post(
+        "/api/v1/lands/recommendations",
+        json={
+            "coordinates": RECTANGLE,
+            "planning_mode": "boundary_only",
+            "plot_width": 8,
+            "plot_length": 12,
+        },
+    )
+
+    assert response.status_code == 422
+    assert "does not produce layout recommendations" in response.json()["detail"]
 
 
 def test_plot_area_constraint_range_is_validated():

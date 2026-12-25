@@ -1,4 +1,5 @@
 from typing import Any, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
 
@@ -74,6 +75,10 @@ class BoundaryValidationResult(BaseModel):
     boundary: list[list[float]] = Field(
         description="Land boundary in local metres, compatible with the 3D graphics module."
     )
+    projection_metadata: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Projection and origin-offset data required to map local coordinates back to EPSG:4326.",
+    )
 
 
 class PlanningConstraints(BaseModel):
@@ -97,6 +102,12 @@ class PlanningConstraints(BaseModel):
     require_road_access: bool | None = None
     require_connected_roads: bool | None = None
     road_access_tolerance: FiniteFloat | None = Field(default=None, ge=0)
+    optimization_objective: Literal[
+        "balanced_development",
+        "maximum_utilization",
+        "green_development",
+        "premium_residential",
+    ] | None = None
 
     model_config = ConfigDict(extra="forbid")
 
@@ -118,6 +129,18 @@ class PlanningConstraints(BaseModel):
 
 
 class LandGenerationRequest(BoundaryRequest):
+    planning_mode: Literal["automatic", "professional", "boundary_only"] | None = None
+    optimization_objective: Literal[
+        "balanced_development",
+        "maximum_utilization",
+        "green_development",
+        "premium_residential",
+    ] = "balanced_development"
+    project_id: UUID | None = Field(
+        default=None,
+        description="Optional authenticated project to persist this generation.",
+    )
+    input_method: Literal["manual", "map", "csv"] | None = None
     land_id: str | None = Field(
         default=None,
         description="Optional unique land identifier; one is generated when omitted.",
@@ -175,6 +198,21 @@ class LandGenerationRequest(BoundaryRequest):
 
     @model_validator(mode="after")
     def validate_plot_count_range(self) -> "LandGenerationRequest":
+        nested_objective = (
+            self.planning_constraints.optimization_objective
+            if self.planning_constraints is not None
+            else None
+        )
+        if nested_objective is not None:
+            if (
+                "optimization_objective" in self.model_fields_set
+                and nested_objective != self.optimization_objective
+            ):
+                raise ValueError(
+                    "Top-level and planning constraint optimization objectives must match."
+                )
+            self.optimization_objective = nested_objective
+
         minimum_counts = [
             count
             for count in (
@@ -238,6 +276,7 @@ class LayoutComparisonRequest(BaseModel):
     units: Literal["meters"] = "meters"
     layouts: list[dict[str, Any]] = Field(min_length=2, max_length=20)
     planning_constraints: PlanningConstraints | None = None
+    project_id: UUID | None = None
 
     model_config = ConfigDict(extra="forbid")
 
@@ -248,6 +287,8 @@ class PlanningValidationRequest(BaseModel):
     units: Literal["meters"] = "meters"
     layout: dict[str, Any]
     planning_constraints: PlanningConstraints | None = None
+    project_id: UUID | None = None
+    layout_id: UUID | None = None
 
     model_config = ConfigDict(extra="forbid")
 
@@ -263,5 +304,11 @@ class LandGenerationResult(BoundaryValidationResult):
     )
     layout: dict | None = Field(
         default=None,
-        description="Complete geometry layout when subdivision parameters are supplied.",
+        description=(
+            "Complete geometry layout when dimensions are supplied or automatic "
+            "planning mode is explicitly selected."
+        ),
     )
+    project_id: UUID | None = None
+    layout_version: int | None = None
+    layout_id: UUID | None = None

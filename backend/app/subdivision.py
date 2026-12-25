@@ -353,13 +353,16 @@ def validate_subdivision(
         plot_polygons.append((plot_id, plot))
 
     # Detect overlapping plot interiors
-    for i in range(len(plot_polygons)):
-        for j in range(i + 1, len(plot_polygons)):
-            id_a, plot_a = plot_polygons[i]
-            id_b, plot_b = plot_polygons[j]
-
-            if plot_a.intersection(plot_b).area > 1e-8:
-                errors.append(f"{id_a} overlaps {id_b}.")
+    if plot_polygons:
+        tree = STRtree([polygon for _, polygon in plot_polygons])
+        for i, (id_a, plot_a) in enumerate(plot_polygons):
+            for match in tree.query(plot_a):
+                j = int(match)
+                if j <= i:
+                    continue
+                id_b, plot_b = plot_polygons[j]
+                if plot_a.intersection(plot_b).area > 1e-8:
+                    errors.append(f"{id_a} overlaps {id_b}.")
 
     total_plot_area = sum(plot.area for _, plot in plot_polygons)
 
@@ -517,6 +520,7 @@ def subdivide_land_with_roads_and_setbacks(
     minimum_plot_count: int | None = None,
     maximum_plot_count: int | None = None,
     planning_constraints: dict | None = None,
+    optimization_objective: str = "balanced_development",
 ) -> dict:
     """Generate non-overlapping rectangular plots in the available land."""
     plot_width, plot_length = _validated_dimensions(plot_width, plot_length)
@@ -531,6 +535,13 @@ def subdivide_land_with_roads_and_setbacks(
         raise ValueError("Open-space percentage must be between 0 and 100.")
     if preferred_orientation not in {"auto", "normal", "rotated"}:
         raise ValueError("Preferred orientation must be auto, normal, or rotated.")
+    if optimization_objective not in {
+        "balanced_development",
+        "maximum_utilization",
+        "green_development",
+        "premium_residential",
+    }:
+        raise ValueError("Unsupported planning optimization objective.")
     for name, count in (
         ("minimum_plot_count", minimum_plot_count),
         ("maximum_plot_count", maximum_plot_count),
@@ -889,10 +900,17 @@ def subdivide_land_with_roads_and_setbacks(
             )
             raise ValueError(
                 "No feasible layout satisfies the configured plot-count or "
-                "planning constraints: " + "; ".join(violations)
+                "planning constraints: No independently validated layout "
+                "candidate remains: "
+                + "; ".join(violations)
             )
-        ml_recommendation = recommend_orientation(
-            candidate_metrics_by_orientation,
+        ml_recommendation = (
+            recommend_orientation(candidate_metrics_by_orientation)
+            if optimization_objective == "balanced_development"
+            else recommend_orientation(
+                candidate_metrics_by_orientation,
+                optimization_objective=optimization_objective,
+            )
         )
         orientation = ml_recommendation["predicted_orientation"]
     else:
@@ -1191,6 +1209,7 @@ def regenerate_land_layout(
     minimum_plot_count: int | None = None,
     maximum_plot_count: int | None = None,
     planning_constraints: dict | None = None,
+    optimization_objective: str = "balanced_development",
 ) -> dict:
     """Regenerate and validate a complete layout from the original boundary."""
     plot_width, plot_length = _validated_dimensions(plot_width, plot_length)
@@ -1216,6 +1235,7 @@ def regenerate_land_layout(
         minimum_plot_count=minimum_plot_count,
         maximum_plot_count=maximum_plot_count,
         planning_constraints=planning_constraints,
+        optimization_objective=optimization_objective,
     )
 
     if requested_plot_count is not None:
@@ -1377,6 +1397,7 @@ def regenerate_land_layout(
     layout["land_type"] = land_type
     layout["government_rule_set"] = rule_validation["rule_set"]
     layout["planning_area"] = planning_area
+    layout["optimization_objective"] = optimization_objective
     layout["government_rule_validation"] = rule_validation
     layout["planning_constraint_validation"] = layout["optimization_metrics"][
         f"{layout['orientation']}_planning_constraint_validation"
@@ -1408,6 +1429,7 @@ def regenerate_land_layout(
         )
     layout["recommendation"] = {
         "method": "rule_based",
+        "optimization_objective": layout["optimization_objective"],
         "orientation": layout["orientation"],
         "score": float(
             layout["optimization_metrics"][
@@ -1529,6 +1551,7 @@ def export_land_layout_json(
         "government_rule_set": layout["government_rule_set"],
         "planning_area": layout["planning_area"],
         "government_rule_validation": layout["government_rule_validation"],
+        "optimization_objective": layout["optimization_objective"],
         "planning_constraint_validation": layout[
             "planning_constraint_validation"
         ],

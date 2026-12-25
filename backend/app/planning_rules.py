@@ -425,6 +425,7 @@ def validate_configurable_constraints(
         set(_CONFIGURABLE_NUMERIC_RULES)
         | _CONFIGURABLE_COUNT_RULES
         | _CONFIGURABLE_BOOLEAN_RULES
+        | {"optimization_objective"}
     )
     unknown = sorted(set(constraints) - supported)
     if unknown:
@@ -432,7 +433,7 @@ def validate_configurable_constraints(
             "Unsupported planning constraint(s): " + ", ".join(unknown)
         )
 
-    normalized: dict[str, float | int | bool] = {}
+    normalized: dict[str, float | int | bool | str] = {}
     errors: list[str] = []
     warnings: list[str] = []
     results: list[dict[str, Any]] = []
@@ -469,6 +470,18 @@ def validate_configurable_constraints(
         if not isinstance(value, bool):
             raise ValueError(f"Constraint '{name}' must be a boolean.")
         normalized[name] = value
+
+    if "optimization_objective" in constraints:
+        objective = constraints["optimization_objective"]
+        supported_objectives = {
+            "balanced_development",
+            "maximum_utilization",
+            "green_development",
+            "premium_residential",
+        }
+        if objective not in supported_objectives:
+            raise ValueError("Unsupported planning optimization objective.")
+        normalized["optimization_objective"] = objective
 
     for lower, upper in (
         ("minimum_plot_width", "maximum_plot_width"),
@@ -637,7 +650,7 @@ def validate_configurable_constraints(
             "Extend at least one road to the land boundary and reconnect road segments.",
         )
 
-    if not normalized:
+    if not normalized.keys() - {"optimization_objective"}:
         warnings.append("No caller-configured structural constraints were evaluated.")
     return {
         "is_valid": not errors,

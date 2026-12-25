@@ -56,19 +56,23 @@ def generate_land_artifacts(
     layout_payload: dict[str, Any] | None = None,
     extrusion_height: float = 0.5,
     building_height: float | None = None,
+    samples_dir: Path | None = None,
+    output_dir: Path | None = None,
 ) -> str:
     normalized_id = normalize_land_id(land_id)
+    samples_dir = samples_dir or SAMPLES_DIR
+    output_dir = output_dir or OUTPUT_DIR
     if not GRAPHICS_SCRIPT.is_file():
         raise GraphicsGenerationError("The graphics module is unavailable.")
-    if not SAMPLES_DIR.is_dir() or not OUTPUT_DIR.is_dir():
+    if not samples_dir.is_dir() or not output_dir.is_dir():
         raise GraphicsGenerationError(
             "The graphics samples or output directory is unavailable."
         )
 
-    json_path = SAMPLES_DIR / f"{normalized_id}.json"
-    model_path = OUTPUT_DIR / f"{normalized_id}_model.glb"
+    json_path = samples_dir / f"{normalized_id}.json"
+    model_path = output_dir / f"{normalized_id}_model.glb"
     temporary_model_path = (
-        OUTPUT_DIR / f".{normalized_id}_{uuid.uuid4().hex}.tmp.glb"
+        output_dir / f".{normalized_id}_{uuid.uuid4().hex}.tmp.glb"
     )
 
     if model_path.exists():
@@ -180,9 +184,9 @@ def generate_land_artifacts(
                 json_path.unlink()
 
 
-def get_land_model_path(land_id: str) -> Path:
+def get_land_model_path(land_id: str, output_dir: Path | None = None) -> Path:
     normalized_id = normalize_land_id(land_id)
-    model_path = OUTPUT_DIR / f"{normalized_id}_model.glb"
+    model_path = (output_dir or OUTPUT_DIR) / f"{normalized_id}_model.glb"
     if not model_path.is_file() or model_path.stat().st_size == 0:
         raise FileNotFoundError("The requested land model does not exist.")
     return model_path

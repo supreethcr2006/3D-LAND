@@ -7,6 +7,7 @@ from typing import Any
 
 from shapely.geometry import Polygon, shape
 from shapely.ops import unary_union
+from shapely.strtree import STRtree
 
 
 TOLERANCE = 1e-8
@@ -188,10 +189,16 @@ def validate_layout_json(document: Any) -> dict[str, Any]:
         plot_polygons.append((plot_id, polygon))
         total_plot_area += polygon.area
 
-    for first_index, (first_id, first) in enumerate(plot_polygons):
-        for second_id, second in plot_polygons[first_index + 1:]:
-            if first.intersection(second).area > TOLERANCE:
-                errors.append(f"{first_id} overlaps {second_id}.")
+    if plot_polygons:
+        tree = STRtree([polygon for _, polygon in plot_polygons])
+        for first_index, (first_id, first) in enumerate(plot_polygons):
+            for match in tree.query(first):
+                second_index = int(match)
+                if second_index <= first_index:
+                    continue
+                second_id, second = plot_polygons[second_index]
+                if first.intersection(second).area > TOLERANCE:
+                    errors.append(f"{first_id} overlaps {second_id}.")
 
     road = None
     road_value = document.get("road")

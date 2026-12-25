@@ -41,9 +41,7 @@ def load_layout_data(file_path):
         if len(boundary) < 3:
             raise ValueError("Each plot must have at least 3 coordinates")
         polygon = Polygon(boundary)
-        if not polygon.is_valid:
-            polygon = polygon.buffer(0)
-        if polygon.is_empty or polygon.area <= 0:
+        if polygon.is_empty or not polygon.is_valid or polygon.area <= 0:
             raise ValueError(f"Invalid plot geometry: {plot.get('plot_id')}")
         plot["polygon"] = polygon
 
@@ -64,9 +62,7 @@ def load_layout_data(file_path):
         else:
             raise ValueError(f"Unsupported geometry type: {field_name}")
 
-        if not result.is_valid:
-            result = result.buffer(0)
-        if result.is_empty or result.area <= 0:
+        if result.is_empty or not result.is_valid or result.area <= 0:
             raise ValueError(f"Invalid geometry: {field_name}")
         return result
 
@@ -97,9 +93,7 @@ def load_layout_data(file_path):
                 raise ValueError("Road geometry is missing")
             road_polygon = Polygon(boundary)
 
-        if not road_polygon.is_valid:
-            road_polygon = road_polygon.buffer(0)
-        if road_polygon.is_empty or road_polygon.area <= 0:
+        if road_polygon.is_empty or not road_polygon.is_valid or road_polygon.area <= 0:
             raise ValueError("Invalid road geometry")
 
         road["polygon"] = road_polygon
@@ -125,9 +119,7 @@ def load_layout_data(file_path):
     land_boundary = data.get("land_boundary", data.get("boundary"))
     if land_boundary:
         land_polygon = Polygon(land_boundary)
-        if not land_polygon.is_valid:
-            land_polygon = land_polygon.buffer(0)
-        if land_polygon.is_empty or land_polygon.area <= 0:
+        if land_polygon.is_empty or not land_polygon.is_valid or land_polygon.area <= 0:
             raise ValueError("Invalid land boundary")
         data["land_polygon"] = land_polygon
 
@@ -570,7 +562,9 @@ def create_road_network(roads):
             road_polygon = Polygon(coordinates)
 
         if not road_polygon.is_valid:
-            road_polygon = road_polygon.buffer(0)
+            raise ValueError(
+                f"Invalid road geometry: {road.get('road_id', road.get('id', 'ROAD'))}"
+            )
         if road_polygon.is_empty:
             continue
 
@@ -775,10 +769,8 @@ def generate_3d_layout(layout_data):
         if polygon is None:
             coordinates = plot.get("boundary", plot.get("coordinates"))
             polygon = Polygon(coordinates)
-            if not polygon.is_valid:
-                polygon = polygon.buffer(0)
 
-        if polygon.is_empty or polygon.area <= 0:
+        if polygon.is_empty or not polygon.is_valid or polygon.area <= 0:
             raise ValueError(f"Invalid plot geometry: {plot_id}")
 
         height = plot.get("height", 0.5)

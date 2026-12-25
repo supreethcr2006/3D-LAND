@@ -17,6 +17,22 @@ void main() {
     [77.1, 12.9],
   ];
 
+  test('automatic planning omits manual plot dimensions by default', () {
+    const requirements = LandPlanningRequirements();
+
+    expect(requirements.toJson().containsKey('plot_width'), isFalse);
+    expect(requirements.toJson().containsKey('plot_length'), isFalse);
+    expect(requirements.toJson().containsKey('road_width'), isFalse);
+    expect(requirements.toJson().containsKey('setback_distance'), isFalse);
+    expect(requirements.toJson().containsKey('open_space_percentage'), isFalse);
+    expect(requirements.toJson()['planning_mode'], 'automatic');
+    expect(
+      requirements.toJson()['optimization_objective'],
+      'balanced_development',
+    );
+    expect(requirements.toMultipartFields()['planning_mode'], 'automatic');
+  });
+
   test(
     'submits geographic coordinates and parses backend layout output',
     () async {
@@ -34,6 +50,8 @@ void main() {
         expect(body['setback_distance'], 1.0);
         expect(body['open_space_percentage'], 10.0);
         expect(body['preferred_orientation'], 'auto');
+        expect(body['planning_mode'], 'automatic');
+        expect(body['optimization_objective'], 'balanced_development');
         expect(body['requested_plot_count'], 12);
         expect(body['land_type'], 'residential');
         expect(body['government_rule_set'], 'bengaluru_bda_declared_lpa');
@@ -226,6 +244,34 @@ void main() {
       service.downloadModel('http://127.0.0.1:8000/model'),
       throwsA(isA<LandApiException>()),
     );
+  });
+
+  test('does not send credentials to a model URL on another origin', () async {
+    final requests = <http.Request>[];
+    final service = LandApiService(
+      client: MockClient((request) async {
+        requests.add(request);
+        return http.Response.bytes(
+          Uint8List.fromList([0x67, 0x6c, 0x54, 0x46, 2, 0, 0, 0, 12, 0, 0, 0]),
+          200,
+        );
+      }),
+      baseUri: baseUri,
+      accessTokenProvider: () async => 'private-guest-token',
+    );
+
+    await expectLater(
+      service.downloadModel('https://unexpected.example/model.glb'),
+      throwsA(
+        isA<LandApiException>().having(
+          (error) => error.message,
+          'message',
+          contains('configured backend origin'),
+        ),
+      ),
+    );
+
+    expect(requests, isEmpty);
   });
 
   test('posts classification requests with geographic CRS metadata', () async {
