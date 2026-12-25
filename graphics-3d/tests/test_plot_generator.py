@@ -266,6 +266,25 @@ def test_export_glb(tmp_path):
         in loaded_scene.geometry
     )
 
+    glb_bytes = output_file.read_bytes()
+    json_length, _ = struct.unpack_from("<I4s", glb_bytes, 12)
+    gltf = json.loads(
+        glb_bytes[20 : 20 + json_length].decode("utf-8").rstrip()
+    )
+    primitives = [
+        primitive
+        for mesh in gltf["meshes"]
+        for primitive in mesh.get("primitives", [])
+    ]
+    assert primitives
+    for primitive in primitives:
+        attributes = primitive["attributes"]
+        assert "NORMAL" in attributes
+        assert (
+            gltf["accessors"][attributes["NORMAL"]]["count"]
+            == gltf["accessors"][attributes["POSITION"]]["count"]
+        )
+
 
 def test_export_glb_preserves_all_object_bounds_without_mutating_scene(
     tmp_path,

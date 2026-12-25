@@ -449,20 +449,26 @@ function resetView() {
   setView("isometric");
 }
 
+function cameraClipPlanes() {
+  const near = Math.max(fitDistance / 1000, 0.001);
+  return { near, far: fitDistance * 110 };
+}
+
 function replaceCamera(nextPerspective) {
   if (!activeRoot) return;
   const oldPosition = camera.position.clone();
   const oldUp = camera.up.clone();
   const target = controls.target.clone();
   const distance = oldPosition.distanceTo(target);
+  const { near, far } = cameraClipPlanes();
   controls.dispose();
   perspective = nextPerspective;
   if (perspective) {
     camera = new THREE.PerspectiveCamera(
       45,
       viewport.clientWidth / Math.max(1, viewport.clientHeight),
-      Math.max(fitDistance / 100000, 0.0001),
-      fitDistance * 100,
+      near,
+      far,
     );
   } else {
     const height =
@@ -474,8 +480,8 @@ function replaceCamera(nextPerspective) {
       (height * aspect) / 2,
       height / 2,
       -height / 2,
-      Math.max(fitDistance / 100000, 0.0001),
-      fitDistance * 100,
+      near,
+      far,
     );
     camera.zoom = fitDistance / Math.max(distance, 0.0001);
     camera.updateProjectionMatrix();
@@ -535,11 +541,12 @@ function fitModel(root) {
   viewCenter.copy(bounds.getCenter(new THREE.Vector3()));
   fitDistance = (maxDimension / 2 / Math.tan(THREE.MathUtils.degToRad(45) / 2)) * 1.55;
   const aspect = viewport.clientWidth / Math.max(1, viewport.clientHeight);
+  const { near, far } = cameraClipPlanes();
   camera = new THREE.PerspectiveCamera(
     45,
     aspect,
-    Math.max(maxDimension / 100000, 0.0001),
-    Math.max(maxDimension * 100, fitDistance * 100),
+    near,
+    far,
   );
   controls.dispose();
   controls = new OrbitControls(camera, renderer.domElement);
@@ -723,6 +730,8 @@ window.landgenViewer = {
       selectedName: selectedEntry?.mesh.name || null,
       view: currentView,
       perspective,
+      cameraNear: camera.near,
+      cameraFar: camera.far,
       cameraPosition: camera.position.toArray(),
       cameraTarget: controls.target.toArray(),
       error: lastError,

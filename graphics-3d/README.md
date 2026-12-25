@@ -315,7 +315,8 @@ Generated 3D models are exported in GLB format.
 GLB export stages the file beside its destination, applies the existing Y-up
 conversion and category PBR materials, then reloads it with Trimesh to verify
 that scene object names/count and per-object placement and bounds were
-preserved. The finished file replaces the destination only after these checks
+preserved. Vertex normals are explicitly embedded for the exported PBR
+geometry. The finished file replaces the destination only after these checks
 pass; failures include the destination path and leave no partial export.
 Vertex colours remain embedded alongside PBR materials and optional embedded
 image textures.

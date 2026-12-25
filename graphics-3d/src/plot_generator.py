@@ -2196,7 +2196,9 @@ def export_layout(scene, output_file):
             math.radians(-90), [1, 0, 0]
         )
         export_scene.apply_transform(rotation)
-        export_scene.export(staged_file, file_type="glb")
+        export_scene.export(
+            staged_file, file_type="glb", include_normals=True
+        )
 
         mesh_categories = {
             name: mesh.metadata["material_category"]

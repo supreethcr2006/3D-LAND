@@ -70,6 +70,11 @@ async function run() {
 
   const initial = viewer.getState();
   check(initial.loaded && initial.meshCount > 0, "loads a GLB scene");
+  check(
+    Number.isFinite(initial.cameraFar / initial.cameraNear) &&
+      initial.cameraFar / initial.cameraNear <= 110000.001,
+    "uses a depth range suitable for metre-scale geometry",
+  );
   check(initial.view === "isometric", "initially frames the model isometrically");
 
   const beforeZoom = viewer.getState().cameraPosition;
