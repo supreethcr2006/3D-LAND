@@ -11,6 +11,8 @@ from app.subdivision import (
     subdivide_land_with_roads_and_setbacks,
     regenerate_land_layout,
     export_land_layout_json,
+    generate_mixed_size_layout,
+    customize_layout_plot,
     _validate_layout_geometry,
 )
 
@@ -1129,3 +1131,65 @@ def test_exported_layout_contains_common_area_and_recommendation():
     assert document["recommendation"]["criteria"]
     assert document["requested_open_space_percentage"] == pytest.approx(10)
     assert document["achieved_open_space_percentage"] == pytest.approx(10)
+
+
+def test_generate_mixed_size_layout_preserves_category_geometry():
+    boundary = [(0, 0), (40, 0), (40, 30), (0, 30)]
+    layout = generate_mixed_size_layout(
+        boundary,
+        [
+            {"name": "Small", "width": 5, "length": 5, "quantity": 4},
+            {"name": "Large", "width": 10, "length": 5, "quantity": 2},
+        ],
+        road_width=2,
+        setback_distance=1,
+        open_space_percentage=10,
+        preferred_orientation="normal",
+        land_id="MIXED_TEST",
+    )
+
+    document = json.loads(export_land_layout_json(boundary, layout, "MIXED_TEST"))
+
+    assert document["total_plots"] == 6
+    assert {plot["width"] for plot in document["plots"]} == {5, 10}
+    assert document["validation"]["is_valid"]
+    assert sum(plot["area"] for plot in document["plots"]) == pytest.approx(
+        document["total_plot_area"]
+    )
+
+
+def test_customize_layout_plot_rejects_overlap_and_accepts_valid_shrink():
+    boundary = [(0, 0), (40, 0), (40, 30), (0, 30)]
+    initial = regenerate_land_layout(
+        boundary,
+        5,
+        5,
+        road_width=2,
+        setback_distance=1,
+        open_space_percentage=10,
+        preferred_orientation="normal",
+    )
+    document = json.loads(export_land_layout_json(boundary, initial))
+    first_plot = document["plots"][0]
+
+    shrunk = customize_layout_plot(
+        boundary,
+        document,
+        first_plot["plot_id"],
+        4,
+        4,
+        locked=True,
+    )
+
+    assert shrunk["customization"]["locked"] is True
+    assert shrunk["customization"]["status"] == "applied"
+    assert shrunk["total_plot_area"] <= document["buildable_area"]
+
+    with pytest.raises(ValueError, match="outside|overlaps"):
+        customize_layout_plot(
+            boundary,
+            document,
+            first_plot["plot_id"],
+            8,
+            8,
+        )

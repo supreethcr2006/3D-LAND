@@ -6,6 +6,8 @@ import 'package:http/http.dart' as http;
 
 import 'auth_session_service.dart';
 
+const conceptualBuildingHeightMeters = 4.0;
+
 class LandApiException implements Exception {
   const LandApiException(this.message);
 
@@ -13,6 +15,27 @@ class LandApiException implements Exception {
 
   @override
   String toString() => message;
+}
+
+class MixedPlotCategory {
+  const MixedPlotCategory({
+    required this.name,
+    required this.width,
+    required this.length,
+    required this.quantity,
+  });
+
+  final String name;
+  final double width;
+  final double length;
+  final int quantity;
+
+  Map<String, Object?> toJson() => {
+    'name': name,
+    'width': width,
+    'length': length,
+    'quantity': quantity,
+  };
 }
 
 class LandPlanningRequirements {
@@ -26,7 +49,7 @@ class LandPlanningRequirements {
     this.planningMode = 'automatic',
     this.optimizationObjective = 'balanced_development',
     this.extrusionHeight = 0.5,
-    this.buildingHeight,
+    this.buildingHeight = conceptualBuildingHeightMeters,
     this.requestedPlotCount,
     this.landType,
     this.governmentRuleSet,
@@ -271,13 +294,15 @@ class LandApiService {
     Duration requestTimeout = const Duration(seconds: 30),
     Duration generationTimeout = const Duration(seconds: 150),
     Duration downloadTimeout = const Duration(seconds: 120),
+    bool requireAuthenticatedMutations = false,
   }) : _client = client ?? http.Client(),
        _baseUri = baseUri ?? configuredBaseUri,
        _accessTokenProvider = accessTokenProvider,
        _autoCreateProjects = autoCreateProjects,
        _requestTimeout = requestTimeout,
        _generationTimeout = generationTimeout,
-       _downloadTimeout = downloadTimeout;
+       _downloadTimeout = downloadTimeout,
+       _requireAuthenticatedMutations = requireAuthenticatedMutations;
 
   static const _configuredUrl = String.fromEnvironment('LAND_API_BASE_URL');
 
@@ -304,6 +329,7 @@ class LandApiService {
   static final instance = LandApiService(
     accessTokenProvider: AuthSessionService.instance.getAccessToken,
     autoCreateProjects: true,
+    requireAuthenticatedMutations: true,
   );
 
   final http.Client _client;
@@ -313,6 +339,18 @@ class LandApiService {
   final Duration _requestTimeout;
   final Duration _generationTimeout;
   final Duration _downloadTimeout;
+  final bool _requireAuthenticatedMutations;
+
+  Future<String> _requireMutationToken() async {
+    if (!_requireAuthenticatedMutations) return '';
+    final token = await _accessTokenProvider?.call();
+    if (token == null || token.isEmpty) {
+      throw const LandApiException(
+        'Secure guest session unavailable. Authenticated project access is disabled.',
+      );
+    }
+    return token;
+  }
 
   Future<LandGenerationResult> createLand({
     required List<List<double>> coordinates,
@@ -321,18 +359,28 @@ class LandApiService {
     String? projectId,
     String? inputMethod,
   }) async {
+    final accessToken = await _generationAccessToken(projectId);
+    final skipAuthLookup =
+        _autoCreateProjects && projectId == null && accessToken == null;
     final resolvedProjectId = await _projectForGeneration(
       name,
       projectId,
       requirements.landType,
+      accessToken: accessToken,
     );
-    final response = await _postJson('/api/v1/lands', {
-      ..._geographicCoordinates(coordinates),
-      'name': name,
-      ...requirements.toJson(),
-      if (resolvedProjectId != null) 'project_id': resolvedProjectId,
-      if (inputMethod != null) 'input_method': inputMethod,
-    }, timeout: _generationTimeout);
+    final response = await _postJson(
+      '/api/v1/lands',
+      {
+        ..._geographicCoordinates(coordinates),
+        'name': name,
+        ...requirements.toJson(),
+        if (resolvedProjectId != null) 'project_id': resolvedProjectId,
+        if (inputMethod != null) 'input_method': inputMethod,
+      },
+      timeout: _generationTimeout,
+      accessToken: accessToken,
+      skipAuthLookup: skipAuthLookup,
+    );
     return _parseGenerationResponse(response);
   }
 
@@ -364,6 +412,9 @@ class LandApiService {
     String? landId,
     String? projectId,
   }) async {
+    if (projectId != null && _requireAuthenticatedMutations) {
+      await _requireMutationToken();
+    }
     final response = await _postJson('/api/v1/lands/recommendations', {
       ..._geographicCoordinates(coordinates),
       if (landId != null) 'land_id': landId,
@@ -381,6 +432,10 @@ class LandApiService {
     String? projectId,
     String? layoutId,
   }) async {
+    if ((projectId != null || layoutId != null) &&
+        _requireAuthenticatedMutations) {
+      await _requireMutationToken();
+    }
     final response = await _postJson('/api/v1/planning/validate-layout', {
       'land_boundary': landBoundary,
       'coordinate_system': 'local_meters',
@@ -394,12 +449,65 @@ class LandApiService {
     return _parseObjectResponse(response);
   }
 
+  Future<LandGenerationResult> generateMixedLayout({
+    required List<List<double>> coordinates,
+    required List<MixedPlotCategory> categories,
+    required double roadWidth,
+    required double setbackDistance,
+    required double openSpacePercentage,
+    double buildingHeight = conceptualBuildingHeightMeters,
+    String preferredOrientation = 'auto',
+    String? projectId,
+  }) async {
+    if (projectId != null && _requireAuthenticatedMutations) {
+      await _requireMutationToken();
+    }
+    final response = await _postJson('/api/v1/layouts/mixed', {
+      ..._geographicCoordinates(coordinates),
+      'categories': categories.map((category) => category.toJson()).toList(),
+      'road_width': roadWidth,
+      'setback_distance': setbackDistance,
+      'open_space_percentage': openSpacePercentage,
+      'building_height': buildingHeight,
+      'preferred_orientation': preferredOrientation,
+      if (projectId != null) 'project_id': projectId,
+    }, timeout: _generationTimeout);
+    return _parseGenerationResponse(response);
+  }
+
+  Future<LandGenerationResult> customizeLayout({
+    required List<List<double>> landBoundary,
+    required Map<String, dynamic> layout,
+    required String plotId,
+    required double width,
+    required double length,
+    bool locked = false,
+    String? projectId,
+  }) async {
+    if (projectId != null && _requireAuthenticatedMutations) {
+      await _requireMutationToken();
+    }
+    final response = await _postJson('/api/v1/layouts/adaptive/customize', {
+      'land_boundary': landBoundary,
+      'layout': layout,
+      'plot_id': plotId,
+      'width': width,
+      'length': length,
+      'locked': locked,
+      if (projectId != null) 'project_id': projectId,
+    }, timeout: _generationTimeout);
+    return _parseGenerationResponse(response);
+  }
+
   Future<Map<String, dynamic>> compareLayouts({
     required List<List<double>> landBoundary,
     required List<Map<String, dynamic>> layouts,
     Map<String, Object?>? planningConstraints,
     String? projectId,
   }) async {
+    if (projectId != null && _requireAuthenticatedMutations) {
+      await _requireMutationToken();
+    }
     final response = await _postJson('/api/v1/lands/compare-layouts', {
       'land_boundary': landBoundary,
       'coordinate_system': 'local_meters',
@@ -445,10 +553,14 @@ class LandApiService {
     required LandPlanningRequirements requirements,
     String? projectId,
   }) async {
+    final accessToken = await _generationAccessToken(projectId);
+    final skipAuthLookup =
+        _autoCreateProjects && projectId == null && accessToken == null;
     final resolvedProjectId = await _projectForGeneration(
       name,
       projectId,
       requirements.landType,
+      accessToken: accessToken,
     );
     final request =
         http.MultipartRequest('POST', _baseUri.resolve('/api/v1/lands/upload'))
@@ -461,7 +573,11 @@ class LandApiService {
           ..files.add(
             http.MultipartFile.fromBytes('file', bytes, filename: filename),
           );
-    final streamedResponse = await _sendMultipart(request);
+    final streamedResponse = await _sendMultipart(
+      request,
+      accessToken: accessToken,
+      skipAuthLookup: skipAuthLookup,
+    );
     final response = await _readResponseBody(streamedResponse);
     return _parseGenerationResponse(response);
   }
@@ -469,16 +585,35 @@ class LandApiService {
   Future<String?> _projectForGeneration(
     String name,
     String? projectId,
-    String? intendedLandUse,
-  ) async {
+    String? intendedLandUse, {
+    String? accessToken,
+  }) async {
     if (projectId != null || !_autoCreateProjects) return projectId;
-    final token = await _accessTokenProvider?.call();
-    if (token == null) return null;
-    final project = await createProject(
+    if (accessToken == null) return null;
+    final project = await _createProject(
       name: name,
       intendedLandUse: intendedLandUse,
+      accessToken: accessToken,
     );
     return project.id;
+  }
+
+  Future<String?> _generationAccessToken(String? projectId) async {
+    if (projectId != null) {
+      return _requireAuthenticatedMutations
+          ? _requireMutationToken()
+          : _accessTokenProvider?.call();
+    }
+    if (!_autoCreateProjects) return null;
+    try {
+      return await _accessTokenProvider?.call().timeout(
+        const Duration(seconds: 8),
+      );
+    } on LandAuthException {
+      return null;
+    } on TimeoutException {
+      return null;
+    }
   }
 
   Future<LandProject> createProject({
@@ -487,16 +622,39 @@ class LandApiService {
     String? location,
     String? intendedLandUse,
   }) async {
-    final response = await _postJson('/api/v1/projects', {
-      'name': name,
-      if (description != null) 'description': description,
-      if (location != null) 'location': location,
-      if (intendedLandUse != null) 'intended_land_use': intendedLandUse,
-    });
+    final token = await _requireMutationToken();
+    return _createProject(
+      name: name,
+      description: description,
+      location: location,
+      intendedLandUse: intendedLandUse,
+      accessToken: token,
+    );
+  }
+
+  Future<LandProject> _createProject({
+    required String name,
+    String? description,
+    String? location,
+    String? intendedLandUse,
+    required String accessToken,
+  }) async {
+    final response = await _postJson(
+      '/api/v1/projects',
+      {
+        'name': name,
+        if (description != null) 'description': description,
+        if (location != null) 'location': location,
+        if (intendedLandUse != null) 'intended_land_use': intendedLandUse,
+      },
+      accessToken: accessToken,
+      skipAuthLookup: true,
+    );
     return LandProject.fromJson(_parseObjectResponse(response));
   }
 
   Future<List<LandProject>> listProjects() async {
+    await _requireMutationToken();
     final response = await _get('/api/v1/projects');
     final body = _parseObjectResponse(response);
     final values = body['projects'];
@@ -517,6 +675,7 @@ class LandApiService {
   }
 
   Future<Map<String, dynamic>> getProject(String projectId) async {
+    await _requireMutationToken();
     final response = await _get(
       '/api/v1/projects/${Uri.encodeComponent(projectId)}',
     );
@@ -524,6 +683,7 @@ class LandApiService {
   }
 
   Future<List<LandProjectAsset>> listProjectAssets(String projectId) async {
+    await _requireMutationToken();
     final response = await _get(
       '/api/v1/projects/${Uri.encodeComponent(projectId)}/assets',
     );
@@ -553,6 +713,7 @@ class LandApiService {
     String projectId,
     String assetId,
   ) async {
+    await _requireMutationToken();
     final response = await _getUri(
       _baseUri.resolve(
         '/api/v1/projects/${Uri.encodeComponent(projectId)}/assets/'
@@ -570,6 +731,7 @@ class LandApiService {
     String projectId,
     String layoutId,
   ) async {
+    await _requireMutationToken();
     final response = await _get(
       '/api/v1/projects/${Uri.encodeComponent(projectId)}/layouts/'
       '${Uri.encodeComponent(layoutId)}',
@@ -578,6 +740,7 @@ class LandApiService {
   }
 
   Future<void> deleteProject(String projectId) async {
+    await _requireMutationToken();
     final token = await _accessTokenProvider?.call();
     try {
       final response = await _client
@@ -606,6 +769,7 @@ class LandApiService {
   }
 
   Future<Uint8List> downloadModel(String modelDownloadUrl) async {
+    await _requireMutationToken();
     final uri = _resolveModelUri(modelDownloadUrl);
     final response = await _getUri(uri, timeout: _downloadTimeout);
     if (response.statusCode < 200 || response.statusCode >= 300) {
@@ -670,8 +834,12 @@ class LandApiService {
     String path,
     Map<String, Object?> body, {
     Duration? timeout,
+    String? accessToken,
+    bool skipAuthLookup = false,
   }) async {
-    final token = await _accessTokenProvider?.call();
+    final token = skipAuthLookup
+        ? accessToken
+        : accessToken ?? await _accessTokenProvider?.call();
     return _sendWithTimeout(
       _client.post(
         _baseUri.resolve(path),
@@ -721,9 +889,13 @@ class LandApiService {
   }
 
   Future<http.StreamedResponse> _sendMultipart(
-    http.MultipartRequest request,
-  ) async {
-    final token = await _accessTokenProvider?.call();
+    http.MultipartRequest request, {
+    String? accessToken,
+    bool skipAuthLookup = false,
+  }) async {
+    final token = skipAuthLookup
+        ? accessToken
+        : accessToken ?? await _accessTokenProvider?.call();
     if (token != null) request.headers['authorization'] = 'Bearer $token';
     try {
       return await _client.send(request).timeout(_generationTimeout);

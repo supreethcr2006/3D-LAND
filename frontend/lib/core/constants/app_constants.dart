@@ -1,8 +1,7 @@
 class AppConstants {
   static const String appName = 'VINYASA';
 
-  static const String appTagline =
-      'BEYOND THE BLUEPRINT';
+  static const String appTagline = 'BEYOND THE BLUEPRINT';
 
   static const String appVersion = '1.0.0';
 

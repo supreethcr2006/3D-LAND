@@ -2,7 +2,7 @@
 import json
 from collections.abc import Sequence
 from math import ceil, floor, isfinite
-from shapely.geometry import Polygon, box, mapping
+from shapely.geometry import Polygon, box, mapping, shape
 from shapely.ops import unary_union
 
 from landgen_ml.recommendation import (
@@ -1465,6 +1465,329 @@ def regenerate_land_layout(
             + "; ".join(validation_errors)
         )
     return layout
+
+
+def generate_mixed_size_layout(
+    boundary: list[tuple[float, float]],
+    categories: list[dict],
+    road_width: float = 4.0,
+    setback_distance: float = 1.0,
+    open_space_percentage: float = 10.0,
+    preferred_orientation: str = "auto",
+    land_id: str | None = None,
+    building_height: float | None = 4.0,
+) -> dict:
+    """Generate rectangular plots with multiple requested size categories."""
+    land = _validated_land(boundary)
+    if preferred_orientation not in {"auto", "normal", "rotated"}:
+        raise ValueError("preferred_orientation must be auto, normal, or rotated.")
+
+    base_width = float(categories[0]["width"])
+    base_length = float(categories[0]["length"])
+    layout = subdivide_land_with_roads_and_setbacks(
+        boundary,
+        base_width,
+        base_length,
+        road_width,
+        setback_distance,
+        open_space_percentage,
+        preferred_orientation,
+    )
+
+    available = layout["available_geometry"]
+    road = layout["road_geometry"]
+    common_area = layout["park_geometry"]
+    min_x, min_y, max_x, max_y = available.bounds
+    occupied: list[Polygon] = []
+    plots: list[dict] = []
+    step = 1.0
+
+    for category in categories:
+        width = float(category["width"])
+        length = float(category["length"])
+        if width <= 0 or length <= 0:
+            raise ValueError("Mixed plot dimensions must be positive.")
+        quantity = int(category["quantity"])
+        for _ in range(quantity):
+            placed = None
+            y = min_y
+            while y + length <= max_y + 1e-8 and placed is None:
+                x = min_x
+                while x + width <= max_x + 1e-8:
+                    candidate = box(x, y, x + width, y + length)
+                    if (
+                        available.covers(candidate)
+                        and not candidate.intersection(road).area
+                        and not candidate.intersection(common_area).area
+                        and all(
+                            candidate.intersection(existing).area <= 1e-8
+                            for existing in occupied
+                        )
+                    ):
+                        placed = candidate
+                        break
+                    x += step
+                y += step
+
+            if placed is None:
+                raise ValueError(
+                    f"Could not place the requested quantity for "
+                    f"{category['name']}; increase available land or reduce plot size."
+                )
+
+            plot_id = f"PLOT_{len(plots) + 1:03d}"
+            boundary_coordinates = [
+                [float(px), float(py)]
+                for px, py in list(placed.exterior.coords)[:-1]
+            ]
+            plots.append({
+                "plot_id": plot_id,
+                "width": width,
+                "length": length,
+                "area": float(placed.area),
+                "perimeter": float(placed.length),
+                "boundary": boundary_coordinates,
+                "category": str(category["name"]),
+            })
+            occupied.append(placed)
+
+    total_plot_area = sum(float(plot["area"]) for plot in plots)
+    layout["plots"] = plots
+    layout["total_plots"] = len(plots)
+    layout["total_plot_area"] = total_plot_area
+    layout["unused_area"] = float(layout["available_geometry"].area - total_plot_area)
+    layout["remaining_area"] = layout["unused_area"]
+    layout["buildable_utilization_percentage"] = (
+        total_plot_area / layout["available_geometry"].area * 100
+        if layout["available_geometry"].area
+        else 0.0
+    )
+    layout["utilization_percentage"] = (
+        total_plot_area / land.area * 100 if land.area else 0.0
+    )
+    layout["land_id"] = land_id
+    layout["extrusion_height"] = 0.5
+    layout["building_height"] = (
+        float(building_height) if building_height is not None else None
+    )
+    layout["requested_plot_count"] = len(plots)
+    layout["minimum_plot_count"] = len(plots)
+    layout["maximum_plot_count"] = len(plots)
+    layout["land_type"] = None
+    layout["government_rule_set"] = "structural"
+    layout["planning_area"] = "unknown"
+    layout["optimization_objective"] = "balanced_development"
+    layout["government_rule_validation"] = {
+        "is_valid": True,
+        "rule_set": "structural",
+        "errors": [],
+        "warnings": [],
+    }
+    layout["planning_constraint_validation"] = {
+        "is_valid": True,
+        "errors": [],
+        "warnings": [],
+    }
+    layout["ml_recommendation"] = None
+    layout["warnings"] = []
+    layout["recommendation"] = {
+        "method": "mixed_size_rule_based",
+        "optimization_objective": "balanced_development",
+        "orientation": layout["orientation"],
+        "score": float(layout["buildable_utilization_percentage"]),
+        "reason": "Generated from requested mixed plot categories after containment and overlap checks.",
+        "criteria": [
+            "complete placement inside available land",
+            "no plot overlap",
+            "preservation of road, setback, and open-space reservations",
+        ],
+    }
+    errors = []
+    for plot in plots:
+        polygon = Polygon(plot["boundary"])
+        if not land.covers(polygon):
+            errors.append(f"{plot['plot_id']} extends outside the land boundary.")
+        if not available.covers(polygon):
+            errors.append(f"{plot['plot_id']} extends outside the available plot land.")
+    for index, first in enumerate(occupied):
+        for second in occupied[index + 1 :]:
+            if first.intersection(second).area > 1e-8:
+                errors.append("Mixed plots overlap.")
+                break
+    layout["validation"] = {
+        "is_valid": not errors,
+        "total_plots_checked": len(plots),
+        "errors": errors,
+        "planning_constraint_validation": layout["planning_constraint_validation"],
+    }
+    if errors:
+        raise RuntimeError("Mixed-size layout failed validation: " + "; ".join(errors))
+    return layout
+
+
+def customize_layout_plot(
+    boundary: list[tuple[float, float]],
+    layout_document: dict,
+    plot_id: str,
+    width: float,
+    length: float,
+    locked: bool = False,
+) -> dict:
+    """Resize one plot and reject infeasible overlap or boundary violations."""
+    land = _validated_land(boundary)
+    if width <= 0 or length <= 0:
+        raise ValueError("Customized plot dimensions must be positive.")
+
+    plots = layout_document.get("plots")
+    if not isinstance(plots, list):
+        raise ValueError("Layout does not contain plots.")
+
+    target = next((plot for plot in plots if plot.get("plot_id") == plot_id), None)
+    if target is None:
+        raise ValueError(f"Plot {plot_id} was not found in the layout.")
+
+    old_polygon = Polygon(target["boundary"])
+    center_x, center_y = old_polygon.centroid.x, old_polygon.centroid.y
+    customized = box(
+        center_x - width / 2,
+        center_y - length / 2,
+        center_x + width / 2,
+        center_y + length / 2,
+    )
+    if not land.covers(customized):
+        raise ValueError("Customized plot extends outside the land boundary.")
+
+    road_geometry = layout_document.get("road", {}).get("geometry")
+    common_geometries = [
+        item.get("geometry")
+        for item in layout_document.get("common_areas", [])
+        if isinstance(item, dict)
+    ]
+    buildable_value = layout_document.get("buildable_geometry")
+    try:
+        buildable = shape(buildable_value) if buildable_value is not None else land
+    except (KeyError, TypeError, ValueError):
+        buildable = land
+
+    obstacles = [customized]
+    if isinstance(road_geometry, dict):
+        try:
+            obstacles.append(shape(road_geometry))
+        except (KeyError, TypeError, ValueError):
+            pass
+    for common_geometry in common_geometries:
+        if isinstance(common_geometry, dict):
+            try:
+                obstacles.append(shape(common_geometry))
+            except (KeyError, TypeError, ValueError):
+                pass
+
+    redistributed: list[dict] = []
+    for plot in plots:
+        if plot.get("plot_id") == plot_id:
+            redistributed.append({
+                **plot,
+                "width": float(width),
+                "length": float(length),
+                "area": float(customized.area),
+                "perimeter": float(customized.length),
+                "boundary": [
+                    [float(x), float(y)]
+                    for x, y in list(customized.exterior.coords)[:-1]
+                ],
+                "locked": locked,
+            })
+            continue
+
+        if plot.get("locked") is True:
+            locked_polygon = Polygon(plot["boundary"])
+            if customized.intersection(locked_polygon).area > 1e-8:
+                raise ValueError(
+                    "The requested modification overlaps a locked plot."
+                )
+            obstacles.append(locked_polygon)
+            redistributed.append(dict(plot))
+            continue
+
+        unlocked_polygon = Polygon(plot["boundary"])
+        unlocked_width = float(plot["width"])
+        unlocked_length = float(plot["length"])
+        min_x, min_y, max_x, max_y = buildable.bounds
+        placed: Polygon | None = None
+        y = min_y
+        while y + unlocked_length <= max_y + 1e-8 and placed is None:
+            x = min_x
+            while x + unlocked_width <= max_x + 1e-8:
+                candidate = box(
+                    x,
+                    y,
+                    x + unlocked_width,
+                    y + unlocked_length,
+                )
+                if (
+                    buildable.covers(candidate)
+                    and all(
+                        candidate.intersection(obstacle).area <= 1e-8
+                        for obstacle in obstacles
+                    )
+                ):
+                    placed = candidate
+                    break
+                x += 1.0
+            y += 1.0
+
+        if placed is None:
+            raise ValueError(
+                f"Could not redistribute unlocked plot "
+                f"{plot.get('plot_id')}; the modification leaves "
+                "no feasible non-overlapping geometry."
+            )
+        obstacles.append(placed)
+        redistributed.append({
+            **plot,
+            "width": float(unlocked_width),
+            "length": float(unlocked_length),
+            "area": float(placed.area),
+            "perimeter": float(placed.length),
+            "boundary": [
+                [float(x), float(y)]
+                for x, y in list(placed.exterior.coords)[:-1]
+            ],
+        })
+
+    document = dict(layout_document)
+    document["plots"] = redistributed
+    document["customization"] = {
+        "plot_id": plot_id,
+        "locked": locked,
+        "width": float(width),
+        "length": float(length),
+        "status": "applied",
+    }
+    updated_plot_area = sum(
+        float(plot["area"])
+        for plot in document["plots"]
+    )
+    buildable_area = float(document.get("buildable_area", document["land_area"]))
+    document["total_plot_area"] = float(updated_plot_area)
+    document["unused_area"] = float(max(buildable_area - updated_plot_area, 0.0))
+    document["utilization_percentage"] = (
+        float(updated_plot_area / document["land_area"] * 100)
+        if document["land_area"]
+        else 0.0
+    )
+    document["buildable_utilization_percentage"] = (
+        float(updated_plot_area / buildable_area * 100)
+        if buildable_area
+        else 0.0
+    )
+    document["warnings"] = list(document.get("warnings") or [])
+    document["warnings"].append(
+        "Neighboring plots are preserved; redistribution is required when the "
+        "customized polygon overlaps an existing plot."
+    )
+    validate_layout_json(document)
+    return document
 
 
 def export_land_layout_json(

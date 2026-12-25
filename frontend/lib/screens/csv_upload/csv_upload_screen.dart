@@ -11,7 +11,9 @@ import '../../widgets/planning_rule_set_picker.dart';
 import '../results/land_results_screen.dart';
 
 class CsvUploadScreen extends StatefulWidget {
-  const CsvUploadScreen({super.key});
+  const CsvUploadScreen({super.key, this.initialProjectName});
+
+  final String? initialProjectName;
 
   @override
   State<CsvUploadScreen> createState() => _CsvUploadScreenState();
@@ -40,6 +42,14 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
   String _orientation = 'auto';
   String _ruleSet = 'structural';
   String _planningArea = 'unknown';
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initialProjectName case final name?) {
+      _nameController.text = name;
+    }
+  }
 
   @override
   void dispose() {
@@ -309,15 +319,16 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
     required String title,
     required String description,
   }) {
+    final palette = context.vinyasaPalette;
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: AppTheme.surfaceColor,
+        color: palette.surface,
         borderRadius: BorderRadius.circular(14),
       ),
       child: Row(
         children: [
-          Icon(icon, color: AppTheme.primaryColor, size: 26),
+          Icon(icon, color: Theme.of(context).colorScheme.primary, size: 26),
           const SizedBox(width: 14),
           Expanded(
             child: Column(
@@ -325,18 +336,15 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
               children: [
                 Text(
                   title,
-                  style: const TextStyle(
-                    color: AppTheme.textColor,
+                  style: TextStyle(
+                    color: palette.foreground,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
                 const SizedBox(height: 5),
                 Text(
                   description,
-                  style: const TextStyle(
-                    color: AppTheme.secondaryColor,
-                    fontSize: 12,
-                  ),
+                  style: TextStyle(color: palette.secondaryText, fontSize: 12),
                 ),
               ],
             ),
@@ -347,42 +355,35 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
   }
 
   Widget _buildCoordinatePreview() {
+    final palette = context.vinyasaPalette;
+    final accent = Theme.of(context).colorScheme.primary;
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: AppTheme.surfaceColor,
+        color: palette.surface,
         borderRadius: BorderRadius.circular(14),
       ),
       child: Column(
         children: [
-          const Row(
+          Row(
             children: [
               Expanded(
                 child: Text(
                   'Point',
-                  style: TextStyle(
-                    color: AppTheme.primaryColor,
-                    fontWeight: FontWeight.bold,
-                  ),
+                  style: TextStyle(color: accent, fontWeight: FontWeight.bold),
                 ),
               ),
               Expanded(
                 child: Text(
                   'Longitude',
-                  style: TextStyle(
-                    color: AppTheme.primaryColor,
-                    fontWeight: FontWeight.bold,
-                  ),
+                  style: TextStyle(color: accent, fontWeight: FontWeight.bold),
                 ),
               ),
               Expanded(
                 child: Text(
                   'Latitude',
-                  style: TextStyle(
-                    color: AppTheme.primaryColor,
-                    fontWeight: FontWeight.bold,
-                  ),
+                  style: TextStyle(color: accent, fontWeight: FontWeight.bold),
                 ),
               ),
             ],
@@ -396,19 +397,19 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
                   Expanded(
                     child: Text(
                       '${entry.key + 1}',
-                      style: const TextStyle(color: AppTheme.textColor),
+                      style: TextStyle(color: palette.foreground),
                     ),
                   ),
                   Expanded(
                     child: Text(
                       entry.value.dx.toString(),
-                      style: const TextStyle(color: AppTheme.textColor),
+                      style: TextStyle(color: palette.foreground),
                     ),
                   ),
                   Expanded(
                     child: Text(
                       entry.value.dy.toString(),
-                      style: const TextStyle(color: AppTheme.textColor),
+                      style: TextStyle(color: palette.foreground),
                     ),
                   ),
                 ],
@@ -421,25 +422,27 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
   }
 
   Widget _buildBoundaryVisualization() {
+    final palette = context.vinyasaPalette;
+    final accent = Theme.of(context).colorScheme.primary;
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: AppTheme.surfaceColor,
+        color: palette.surface,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppTheme.primaryColor.withValues(alpha: 0.3)),
+        border: Border.all(color: accent.withValues(alpha: 0.3)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Row(
+          Row(
             children: [
-              Icon(Icons.grid_on_rounded, color: AppTheme.primaryColor),
+              Icon(Icons.grid_on_rounded, color: accent),
               SizedBox(width: 9),
               Text(
                 '2D Land Boundary',
                 style: TextStyle(
-                  color: AppTheme.textColor,
+                  color: palette.foreground,
                   fontWeight: FontWeight.bold,
                   fontSize: 16,
                 ),
@@ -447,32 +450,34 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
             ],
           ),
           const SizedBox(height: 8),
-          const Text(
+          Text(
             'Automatically generated from uploaded coordinates',
-            style: TextStyle(color: AppTheme.secondaryColor, fontSize: 11),
+            style: TextStyle(color: palette.secondaryText, fontSize: 11),
           ),
           const SizedBox(height: 14),
           SizedBox(
             height: 260,
             width: double.infinity,
-            child: CustomPaint(painter: _BoundaryPainter(points: points)),
+            child: CustomPaint(
+              painter: _BoundaryPainter(points: points, palette: palette),
+            ),
           ),
           const SizedBox(height: 10),
-          const Row(
+          Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(Icons.circle, color: AppTheme.primaryColor, size: 10),
+              Icon(Icons.circle, color: accent, size: 10),
               SizedBox(width: 6),
               Text(
                 'Boundary points',
-                style: TextStyle(color: AppTheme.secondaryColor, fontSize: 11),
+                style: TextStyle(color: palette.secondaryText, fontSize: 11),
               ),
               SizedBox(width: 18),
-              Icon(Icons.crop_square, color: AppTheme.primaryColor, size: 14),
+              Icon(Icons.crop_square, color: accent, size: 14),
               SizedBox(width: 6),
               Text(
                 'Land boundary',
-                style: TextStyle(color: AppTheme.secondaryColor, fontSize: 11),
+                style: TextStyle(color: palette.secondaryText, fontSize: 11),
               ),
             ],
           ),
@@ -483,7 +488,10 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final palette = context.vinyasaPalette;
+    final accent = Theme.of(context).colorScheme.primary;
     return Scaffold(
+      key: const ValueKey('vinyasa-csv-upload'),
       appBar: AppBar(title: const Text('Survey CSV Upload')),
       body: SafeArea(
         child: SingleChildScrollView(
@@ -491,19 +499,19 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
+              Text(
                 'Upload Survey Data',
                 style: TextStyle(
-                  color: AppTheme.textColor,
+                  color: palette.foreground,
                   fontSize: 25,
                   fontWeight: FontWeight.bold,
                 ),
               ),
               const SizedBox(height: 8),
-              const Text(
+              Text(
                 'Import your land survey coordinates using a CSV file.',
                 style: TextStyle(
-                  color: AppTheme.secondaryColor,
+                  color: palette.secondaryText,
                   fontSize: 14,
                   height: 1.5,
                 ),
@@ -514,35 +522,31 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
                 width: double.infinity,
                 padding: const EdgeInsets.all(26),
                 decoration: BoxDecoration(
-                  color: AppTheme.surfaceColor,
+                  color: palette.surface,
                   borderRadius: BorderRadius.circular(18),
                   border: Border.all(
-                    color: AppTheme.primaryColor.withValues(alpha: 0.5),
+                    color: accent.withValues(alpha: 0.5),
                     width: 1.5,
                   ),
                 ),
                 child: Column(
                   children: [
-                    const Icon(
-                      Icons.cloud_upload_outlined,
-                      size: 65,
-                      color: AppTheme.primaryColor,
-                    ),
+                    Icon(Icons.cloud_upload_outlined, size: 65, color: accent),
                     const SizedBox(height: 18),
-                    const Text(
+                    Text(
                       'Choose Your Survey File',
                       style: TextStyle(
-                        color: AppTheme.textColor,
+                        color: palette.foreground,
                         fontSize: 18,
                         fontWeight: FontWeight.bold,
                       ),
                     ),
                     const SizedBox(height: 8),
-                    const Text(
+                    Text(
                       'Select a CSV file containing your land boundary coordinates.',
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        color: AppTheme.secondaryColor,
+                        color: palette.secondaryText,
                         fontSize: 13,
                         height: 1.5,
                       ),
@@ -555,8 +559,10 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
                         isLoading ? 'Reading File...' : 'Browse Files',
                       ),
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: AppTheme.primaryColor,
-                        foregroundColor: Colors.white,
+                        backgroundColor: accent,
+                        foregroundColor: Theme.of(context)
+                            .colorScheme
+                            .onPrimary,
                         padding: const EdgeInsets.symmetric(
                           horizontal: 24,
                           vertical: 14,
@@ -567,10 +573,10 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
                       ),
                     ),
                     const SizedBox(height: 14),
-                    const Text(
+                    Text(
                       'Supported format: .csv',
                       style: TextStyle(
-                        color: AppTheme.secondaryColor,
+                        color: palette.secondaryText,
                         fontSize: 12,
                       ),
                     ),
@@ -584,27 +590,22 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
                 Container(
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
-                    color: AppTheme.surfaceColor,
+                    color: palette.surface,
                     borderRadius: BorderRadius.circular(14),
                   ),
                   child: Row(
                     children: [
-                      const Icon(
-                        Icons.description_outlined,
-                        color: AppTheme.primaryColor,
-                      ),
+                      Icon(Icons.description_outlined, color: accent),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Text(
                           selectedFileName!,
-                          style: const TextStyle(color: AppTheme.textColor),
+                          style: TextStyle(color: palette.foreground),
                         ),
                       ),
                       Icon(
                         isValid ? Icons.check_circle : Icons.info_outline,
-                        color: isValid
-                            ? AppTheme.primaryColor
-                            : AppTheme.secondaryColor,
+                        color: isValid ? accent : palette.secondaryText,
                       ),
                     ],
                   ),
@@ -617,20 +618,14 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
                   width: double.infinity,
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
-                    color: AppTheme.surfaceColor,
+                    color: palette.surface,
                     borderRadius: BorderRadius.circular(14),
-                    border: Border.all(
-                      color: isValid
-                          ? AppTheme.primaryColor
-                          : AppTheme.errorColor,
-                    ),
+                    border: Border.all(color: isValid ? accent : palette.error),
                   ),
                   child: Text(
                     validationMessage!,
                     style: TextStyle(
-                      color: isValid
-                          ? AppTheme.primaryColor
-                          : AppTheme.errorColor,
+                      color: isValid ? accent : palette.error,
                       fontWeight: FontWeight.w600,
                     ),
                   ),
@@ -639,10 +634,10 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
               ],
 
               if (isValid) ...[
-                const Text(
+                Text(
                   'Subdivision requirements',
                   style: TextStyle(
-                    color: AppTheme.textColor,
+                    color: palette.foreground,
                     fontSize: 19,
                     fontWeight: FontWeight.bold,
                   ),
@@ -780,11 +775,14 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
                           }
                         },
                 ),
-                const Padding(
-                  padding: EdgeInsets.only(top: 8),
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
                   child: Text(
                     'Rule sets without verified source documents are not enforced as legal requirements.',
-                    style: TextStyle(color: Colors.white60, fontSize: 11),
+                    style: TextStyle(
+                      color: palette.secondaryText,
+                      fontSize: 11,
+                    ),
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -793,12 +791,12 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
                     width: double.infinity,
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: AppTheme.errorColor.withValues(alpha: 0.12),
+                      color: palette.error.withValues(alpha: 0.12),
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: Text(
                       generationError!,
-                      style: const TextStyle(color: AppTheme.errorColor),
+                      style: TextStyle(color: palette.error),
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -828,10 +826,10 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
                 const SizedBox(height: 24),
                 _buildBoundaryVisualization(),
                 const SizedBox(height: 24),
-                const Text(
+                Text(
                   'Coordinate Preview',
                   style: TextStyle(
-                    color: AppTheme.textColor,
+                    color: palette.foreground,
                     fontSize: 19,
                     fontWeight: FontWeight.bold,
                   ),
@@ -841,10 +839,10 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
                 const SizedBox(height: 24),
               ],
 
-              const Text(
+              Text(
                 'CSV File Requirements',
                 style: TextStyle(
-                  color: AppTheme.textColor,
+                  color: palette.foreground,
                   fontSize: 19,
                   fontWeight: FontWeight.bold,
                 ),
@@ -881,8 +879,9 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
 // Draws the land polygon from the uploaded coordinates.
 class _BoundaryPainter extends CustomPainter {
   final List<Offset> points;
+  final VinyasaPalette palette;
 
-  _BoundaryPainter({required this.points});
+  _BoundaryPainter({required this.points, required this.palette});
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -891,7 +890,7 @@ class _BoundaryPainter extends CustomPainter {
     const padding = 38.0;
 
     final gridPaint = Paint()
-      ..color = Colors.white.withValues(alpha: 0.07)
+      ..color = palette.outline.withValues(alpha: 0.2)
       ..strokeWidth = 1;
 
     // Draw background grid.
@@ -953,14 +952,14 @@ class _BoundaryPainter extends CustomPainter {
 
     // Fill the land parcel.
     final fillPaint = Paint()
-      ..color = AppTheme.primaryColor.withValues(alpha: 0.18)
+      ..color = palette.technicalHighlight.withValues(alpha: 0.18)
       ..style = PaintingStyle.fill;
 
     canvas.drawPath(path, fillPaint);
 
     // Draw polygon boundary.
     final boundaryPaint = Paint()
-      ..color = AppTheme.primaryColor
+      ..color = palette.technicalHighlight
       ..strokeWidth = 3
       ..style = PaintingStyle.stroke
       ..strokeJoin = StrokeJoin.round;
@@ -969,11 +968,11 @@ class _BoundaryPainter extends CustomPainter {
 
     // Draw boundary points and their labels.
     final pointPaint = Paint()
-      ..color = AppTheme.primaryColor
+      ..color = palette.technicalHighlight
       ..style = PaintingStyle.fill;
 
     final borderPaint = Paint()
-      ..color = Colors.white
+      ..color = palette.surface
       ..strokeWidth = 2
       ..style = PaintingStyle.stroke;
 
@@ -986,8 +985,8 @@ class _BoundaryPainter extends CustomPainter {
       final textPainter = TextPainter(
         text: TextSpan(
           text: 'P${i + 1}',
-          style: const TextStyle(
-            color: Colors.white,
+          style: TextStyle(
+            color: palette.foreground,
             fontSize: 11,
             fontWeight: FontWeight.bold,
           ),
@@ -1002,9 +1001,9 @@ class _BoundaryPainter extends CustomPainter {
 
     // Show X and Y axis labels.
     final axisPainter = TextPainter(
-      text: const TextSpan(
+      text: TextSpan(
         text: 'X  →',
-        style: TextStyle(color: AppTheme.secondaryColor, fontSize: 11),
+        style: TextStyle(color: palette.secondaryText, fontSize: 11),
       ),
       textDirection: TextDirection.ltr,
     );
@@ -1013,9 +1012,9 @@ class _BoundaryPainter extends CustomPainter {
     axisPainter.paint(canvas, Offset(size.width - 40, size.height - 20));
 
     final yPainter = TextPainter(
-      text: const TextSpan(
+      text: TextSpan(
         text: 'Y ↑',
-        style: TextStyle(color: AppTheme.secondaryColor, fontSize: 11),
+        style: TextStyle(color: palette.secondaryText, fontSize: 11),
       ),
       textDirection: TextDirection.ltr,
     );
@@ -1026,6 +1025,6 @@ class _BoundaryPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _BoundaryPainter oldDelegate) {
-    return oldDelegate.points != points;
+    return oldDelegate.points != points || oldDelegate.palette != palette;
   }
 }

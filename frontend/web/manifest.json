@@ -1,11 +1,11 @@
 {
-    "name": "landgen_3d",
-    "short_name": "landgen_3d",
+    "name": "VINYASA",
+    "short_name": "VINYASA",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "background_color": "#0E1214",
+    "theme_color": "#191D20",
+    "description": "VINYASA - Beyond the Blueprint",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

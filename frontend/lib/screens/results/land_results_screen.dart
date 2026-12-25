@@ -4,17 +4,21 @@ import '../../core/network/land_api_service.dart';
 import '../../core/theme/app_theme.dart';
 import 'model_viewer.dart';
 
+enum _ViewportMode { masterplan, model }
+
 class LandResultsScreen extends StatefulWidget {
   const LandResultsScreen({
     required this.result,
     required this.coordinates,
     required this.requirements,
+    this.apiService,
     super.key,
   });
 
   final LandGenerationResult result;
   final List<List<double>> coordinates;
   final LandPlanningRequirements requirements;
+  final LandApiService? apiService;
 
   @override
   State<LandResultsScreen> createState() => _LandResultsScreenState();
@@ -35,9 +39,14 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
   String? _error;
   String? _checksError;
   String? _selectedPlotId;
+  bool _showLayoutEditor = false;
   Map<String, dynamic>? _planningValidation;
   Map<String, dynamic>? _comparison;
   Map<String, dynamic>? _recommendationPreview;
+  _ViewportMode _viewportMode = _ViewportMode.masterplan;
+
+  LandApiService get _apiService =>
+      widget.apiService ?? LandApiService.instance;
 
   @override
   void initState() {
@@ -111,10 +120,11 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
       _error = null;
     });
     try {
-      final updated = await LandApiService.instance.createLand(
+      final updated = await _apiService.createLand(
         coordinates: widget.coordinates,
         name: _result.name,
         requirements: requirements,
+        projectId: _result.projectId,
       );
       if (!mounted) return;
       setState(() {
@@ -132,6 +142,239 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
     } catch (error) {
       if (mounted)
         setState(() => _error = 'Could not regenerate layout: $error');
+    } finally {
+      if (mounted) setState(() => _isRegenerating = false);
+    }
+  }
+
+  Future<void> _customizeSelectedPlot() async {
+    final plotId = _selectedPlotId;
+    if (plotId == null) return;
+    final plot = _result.plots.firstWhere(
+      (item) => item['plot_id'] == plotId,
+      orElse: () => const {},
+    );
+    if (plot.isEmpty) return;
+    final widthController = TextEditingController(
+      text: _formatNumber(plot['width']),
+    );
+    final lengthController = TextEditingController(
+      text: _formatNumber(plot['length']),
+    );
+    var locked = false;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: Text('Customize $plotId'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: widthController,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: const InputDecoration(
+                  labelText: 'Width (m)',
+                  prefixIcon: Icon(Icons.straighten_rounded),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: lengthController,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: const InputDecoration(
+                  labelText: 'Length (m)',
+                  prefixIcon: Icon(Icons.straighten_rounded),
+                ),
+              ),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                value: locked,
+                onChanged: (value) =>
+                    setDialogState(() => locked = value ?? false),
+                title: const Text('Lock customized geometry'),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Apply'),
+            ),
+          ],
+        ),
+      ),
+    );
+    final width = double.tryParse(widthController.text.trim());
+    final length = double.tryParse(lengthController.text.trim());
+    widthController.dispose();
+    lengthController.dispose();
+    if (confirmed != true || width == null || length == null) return;
+    setState(() {
+      _isRegenerating = true;
+      _error = null;
+    });
+    try {
+      final updated = await _apiService.customizeLayout(
+        landBoundary: _result.boundary,
+        layout: Map<String, dynamic>.from(_result.layout!),
+        plotId: plotId,
+        width: width,
+        length: length,
+        locked: locked,
+        projectId: _result.projectId,
+      );
+      if (!mounted) return;
+      setState(() {
+        _result = updated;
+        _requirements = _requirements;
+        _classification = updated.classification;
+      });
+    } on LandApiException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } catch (error) {
+      if (mounted) setState(() => _error = 'Could not customize plot: $error');
+    } finally {
+      if (mounted) setState(() => _isRegenerating = false);
+    }
+  }
+
+  Future<void> _generateMixedLayout() async {
+    final smallWidth = TextEditingController(text: _plotWidthController.text);
+    final smallLength = TextEditingController(text: _plotLengthController.text);
+    final smallQuantity = TextEditingController(text: '2');
+    final largeWidth = TextEditingController(
+      text:
+          (_requirements.plotWidth == null
+                  ? 15
+                  : (_requirements.plotWidth! * 1.25))
+              .toStringAsFixed(1),
+    );
+    final largeLength = TextEditingController(text: _plotLengthController.text);
+    final largeQuantity = TextEditingController(text: '2');
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Mixed plot categories'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('Small plots'),
+              const SizedBox(height: 8),
+              TextField(
+                controller: smallWidth,
+                decoration: const InputDecoration(labelText: 'Width (m)'),
+              ),
+              TextField(
+                controller: smallLength,
+                decoration: const InputDecoration(labelText: 'Length (m)'),
+              ),
+              TextField(
+                controller: smallQuantity,
+                decoration: const InputDecoration(labelText: 'Quantity'),
+              ),
+              const SizedBox(height: 12),
+              const Text('Large plots'),
+              const SizedBox(height: 8),
+              TextField(
+                controller: largeWidth,
+                decoration: const InputDecoration(labelText: 'Width (m)'),
+              ),
+              TextField(
+                controller: largeLength,
+                decoration: const InputDecoration(labelText: 'Length (m)'),
+              ),
+              TextField(
+                controller: largeQuantity,
+                decoration: const InputDecoration(labelText: 'Quantity'),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Generate'),
+          ),
+        ],
+      ),
+    );
+    final small = [
+      double.tryParse(smallWidth.text.trim()),
+      double.tryParse(smallLength.text.trim()),
+      int.tryParse(smallQuantity.text.trim()),
+    ];
+    final large = [
+      double.tryParse(largeWidth.text.trim()),
+      double.tryParse(largeLength.text.trim()),
+      int.tryParse(largeQuantity.text.trim()),
+    ];
+    for (final controller in [
+      smallWidth,
+      smallLength,
+      smallQuantity,
+      largeWidth,
+      largeLength,
+      largeQuantity,
+    ]) {
+      controller.dispose();
+    }
+    if (confirmed != true ||
+        small.any((value) => value == null) ||
+        large.any((value) => value == null))
+      return;
+    setState(() {
+      _isRegenerating = true;
+      _error = null;
+    });
+    try {
+      final updated = await _apiService.generateMixedLayout(
+        coordinates: widget.coordinates,
+        categories: [
+          MixedPlotCategory(
+            name: 'Small',
+            width: small[0]!.toDouble(),
+            length: small[1]!.toDouble(),
+            quantity: small[2]!.toInt(),
+          ),
+          MixedPlotCategory(
+            name: 'Large',
+            width: large[0]!.toDouble(),
+            length: large[1]!.toDouble(),
+            quantity: large[2]!.toInt(),
+          ),
+        ],
+        roadWidth: double.tryParse(_roadWidthController.text.trim()) ?? 4,
+        setbackDistance: double.tryParse(_setbackController.text.trim()) ?? 1,
+        openSpacePercentage:
+            double.tryParse(_openSpaceController.text.trim()) ?? 10,
+        preferredOrientation: _orientation,
+        projectId: _result.projectId,
+      );
+      if (!mounted) return;
+      setState(() {
+        _result = updated;
+        _selectedPlotId = null;
+        _classification = updated.classification;
+      });
+    } on LandApiException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } catch (error) {
+      if (mounted)
+        setState(() => _error = 'Could not generate mixed-size layout: $error');
     } finally {
       if (mounted) setState(() => _isRegenerating = false);
     }
@@ -167,19 +410,19 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
 
     try {
       final checks = await Future.wait<Map<String, dynamic>>([
-        LandApiService.instance.classifyLand(coordinates: widget.coordinates),
-        LandApiService.instance.validateLayout(
+        _apiService.classifyLand(coordinates: widget.coordinates),
+        _apiService.validateLayout(
           landBoundary: _result.boundary,
           layout: Map<String, dynamic>.from(layout),
           planningConstraints: _requirements.planningConstraints,
         ),
-        LandApiService.instance.recommendLayout(
+        _apiService.recommendLayout(
           coordinates: widget.coordinates,
           name: _result.name,
           requirements: _requirements.copyWith(preferredOrientation: 'auto'),
           landId: 'preview-automatic',
         ),
-        LandApiService.instance.recommendLayout(
+        _apiService.recommendLayout(
           coordinates: widget.coordinates,
           name: _result.name,
           requirements: _requirements.copyWith(
@@ -201,7 +444,7 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
         ..['layout_id'] = 'generated-${_result.landId}';
       final otherLayout = Map<String, dynamic>.from(alternateLayout)
         ..['layout_id'] = 'alternative-$alternateOrientation';
-      final comparison = await LandApiService.instance.compareLayouts(
+      final comparison = await _apiService.compareLayouts(
         landBoundary: _result.boundary,
         layouts: [currentLayout, otherLayout],
         planningConstraints: _requirements.planningConstraints,
@@ -228,168 +471,466 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final palette = context.vinyasaPalette;
     final recommendation = _result.layout?['ml_recommendation'];
     final ruleValidation = _result.layout?['government_rule_validation'];
     final layoutWarnings = _result.layout?['warnings'];
+    final buildingHeight = _result.layout?['building_height'];
     return Scaffold(
-      appBar: AppBar(title: Text(_result.name)),
+      key: const ValueKey('vinyasa-studio-results'),
+      appBar: AppBar(
+        title: Text(_result.name),
+        actions: [
+          TextButton.icon(
+            key: const ValueKey('edit-layout-button'),
+            onPressed: () =>
+                setState(() => _showLayoutEditor = !_showLayoutEditor),
+            icon: Icon(_showLayoutEditor ? Icons.close : Icons.edit_outlined),
+            label: Text(_showLayoutEditor ? 'Close' : 'Edit Layout'),
+          ),
+          const SizedBox(width: 8),
+        ],
+      ),
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            _sectionTitle('Generated 3D layout'),
+            if (_result.projectId == null) ...[
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: palette.surface,
+                  border: Border.all(color: palette.outline),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.cloud_off_rounded, color: palette.secondaryText),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Preview only. This layout is not linked to a saved project and will not appear in your workspace.',
+                        style: TextStyle(color: palette.secondaryText),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+            ],
+            _projectHeader(palette),
+            const SizedBox(height: 14),
+            SegmentedButton<_ViewportMode>(
+              segments: const [
+                ButtonSegment(
+                  value: _ViewportMode.masterplan,
+                  label: Text('2D Masterplan'),
+                  icon: Icon(Icons.grid_on_rounded),
+                ),
+                ButtonSegment(
+                  value: _ViewportMode.model,
+                  label: Text('3D Model'),
+                  icon: Icon(Icons.view_in_ar_rounded),
+                ),
+              ],
+              selected: {_viewportMode},
+              onSelectionChanged: (selection) =>
+                  setState(() => _viewportMode = selection.first),
+            ),
             const SizedBox(height: 10),
             SizedBox(
-              height: 320,
-              child: LandModelViewer(
-                key: ValueKey(_result.modelDownloadUrl),
-                modelDownloadUrl: _result.modelDownloadUrl,
-                boundary: _result.boundary,
-                selectedPlotBoundary: _selectedPlotBoundary,
-                highlightHeight:
-                    ((_result.layout?['extrusion_height'] as num?)
-                            ?.toDouble() ??
-                        0.5) +
-                    0.01,
+              height: 420,
+              child: AnimatedSwitcher(
+                duration: VinyasaMotion.standard,
+                child: _viewportMode == _ViewportMode.masterplan
+                    ? _LayoutBlueprint(
+                        key: const ValueKey('masterplan-canvas'),
+                        result: _result,
+                        selectedPlotId: _selectedPlotId,
+                        onPlotSelected: (plotId) => setState(() {
+                          _selectedPlotId = _selectedPlotId == plotId
+                              ? null
+                              : plotId;
+                        }),
+                      )
+                    : LandModelViewer(
+                        key: ValueKey(
+                          '${_result.projectId}|${_result.layoutId}|${_result.layoutVersion}|${_result.modelDownloadUrl}',
+                        ),
+                        modelDownloadUrl: _result.modelDownloadUrl,
+                        boundary: _result.boundary,
+                        selectedPlotBoundary: _selectedPlotBoundary,
+                        highlightHeight:
+                            ((_result.layout?['extrusion_height'] as num?)
+                                    ?.toDouble() ??
+                                0.5) +
+                            0.01,
+                      ),
               ),
-            ),
-            const SizedBox(height: 20),
-            _sectionTitle('Backend measurements'),
-            const SizedBox(height: 10),
-            _measurementCard(
-              'Land area',
-              '${_result.area.toStringAsFixed(2)} m²',
-            ),
-            _measurementCard(
-              'Land perimeter',
-              '${_result.perimeter.toStringAsFixed(2)} m',
-            ),
-            _measurementCard('Generated plots', '${_result.totalPlots}'),
-            _measurementCard('Land ID', _result.landId),
-            if (_result.layout?['requested_plot_count'] != null)
-              _measurementCard(
-                'Requested plot count',
-                '${_result.layout!['requested_plot_count']}',
-              ),
-            if (_result.layout?['land_type'] != null)
-              _measurementCard('Land type', '${_result.layout!['land_type']}'),
-            if (_result.layout?['government_rule_set'] != null)
-              _measurementCard(
-                'Government rule set',
-                '${_result.layout!['government_rule_set']}',
-              ),
-            _classificationCard(_classification),
-            if (recommendation is Map)
-              _recommendationCard(Map<String, dynamic>.from(recommendation)),
-            _layoutComparisonCard(),
-            if (ruleValidation is Map)
-              _governmentRuleCard(Map<String, dynamic>.from(ruleValidation)),
-            if (layoutWarnings is List &&
-                layoutWarnings.whereType<String>().isNotEmpty)
-              _warningsCard(layoutWarnings.whereType<String>().toList()),
-            if (_recommendationPreview != null) ...[
-              const SizedBox(height: 12),
-              _sectionTitle('Automatic backend recommendation preview'),
-              const SizedBox(height: 8),
-              _recommendationCard(_recommendationPreview!),
-            ],
-            const SizedBox(height: 20),
-            _sectionTitle('Backend validation and comparison'),
-            const SizedBox(height: 6),
-            const Text(
-              'Recheck classification and planning validity, then compare the generated layout with the alternative orientation using backend geometry.',
-              style: TextStyle(color: AppTheme.secondaryColor, fontSize: 13),
-            ),
-            const SizedBox(height: 10),
-            ElevatedButton.icon(
-              onPressed: _isCheckingBackend ? null : _runBackendChecks,
-              icon: _isCheckingBackend
-                  ? const SizedBox.square(
-                      dimension: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.fact_check_outlined),
-              label: Text(
-                _isCheckingBackend
-                    ? 'Checking backend...'
-                    : 'Validate and compare layouts',
-              ),
-            ),
-            if (_checksError != null) ...[
-              const SizedBox(height: 8),
-              _errorCard(
-                _checksError!,
-                onRetry: _runBackendChecks,
-                busy: _isCheckingBackend,
-              ),
-            ],
-            if (_planningValidation case final validation?) ...[
-              const SizedBox(height: 8),
-              _backendValidationCard(validation),
-            ],
-            if (_comparison case final comparison?) ...[
-              const SizedBox(height: 8),
-              _backendComparisonCard(comparison),
-            ],
-            const SizedBox(height: 20),
-            _sectionTitle('Regenerate layout'),
-            const SizedBox(height: 6),
-            const Text(
-              'Change requirements and submit a new backend generation. The previous result remains visible if the request fails.',
-              style: TextStyle(color: AppTheme.secondaryColor, fontSize: 13),
             ),
             const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: _numberField('Plot width (m)', _plotWidthController),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: _numberField('Plot length (m)', _plotLengthController),
-                ),
-              ],
-            ),
+            _plotInspector(palette),
+            const SizedBox(height: 12),
+            _summaryStrip(palette, buildingHeight),
             const SizedBox(height: 10),
-            Row(
+            if (_showLayoutEditor) _layoutEditor(palette),
+            const SizedBox(height: 8),
+            ExpansionTile(
+              key: const ValueKey('technical-details'),
+              initiallyExpanded: false,
+              title: const Text('Technical details'),
+              subtitle: const Text(
+                'Measurements, validation, plots and infrastructure',
+              ),
+              childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
               children: [
-                Expanded(
-                  child: _numberField('Road width (m)', _roadWidthController),
+                _sectionTitle('Technical summary'),
+                const SizedBox(height: 10),
+                _measurementCard(
+                  'Land area',
+                  '${_result.area.toStringAsFixed(2)} m²',
                 ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: _numberField('Setback (m)', _setbackController),
+                _measurementCard(
+                  'Land perimeter',
+                  '${_result.perimeter.toStringAsFixed(2)} m',
                 ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: _numberField('Open space (%)', _openSpaceController),
+                _measurementCard('Generated plots', '${_result.totalPlots}'),
+                _measurementCard('Land ID', _result.landId),
+                if (_result.layout?['requested_plot_count'] != null)
+                  _measurementCard(
+                    'Requested plot count',
+                    '${_result.layout!['requested_plot_count']}',
+                  ),
+                if (_result.layout?['land_type'] != null)
+                  _measurementCard(
+                    'Land type',
+                    '${_result.layout!['land_type']}',
+                  ),
+                if (_result.layout?['government_rule_set'] != null)
+                  _measurementCard(
+                    'Government rule set',
+                    '${_result.layout!['government_rule_set']}',
+                  ),
+                _classificationCard(_classification),
+                if (recommendation is Map)
+                  _recommendationCard(
+                    Map<String, dynamic>.from(recommendation),
+                  ),
+                _layoutComparisonCard(),
+                if (ruleValidation is Map)
+                  _governmentRuleCard(
+                    Map<String, dynamic>.from(ruleValidation),
+                  ),
+                if (layoutWarnings is List &&
+                    layoutWarnings.whereType<String>().isNotEmpty)
+                  _warningsCard(layoutWarnings.whereType<String>().toList()),
+                if (_recommendationPreview != null) ...[
+                  const SizedBox(height: 12),
+                  _sectionTitle('Automatic backend recommendation preview'),
+                  const SizedBox(height: 8),
+                  _recommendationCard(_recommendationPreview!),
+                ],
+                const SizedBox(height: 20),
+                _sectionTitle('Backend validation and comparison'),
+                const SizedBox(height: 6),
+                Text(
+                  'Recheck classification and planning validity, then compare the generated layout with the alternative orientation using backend geometry.',
+                  style: TextStyle(color: palette.secondaryText, fontSize: 13),
                 ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: DropdownButtonFormField<String>(
-                    value: _orientation,
-                    decoration: const InputDecoration(labelText: 'Orientation'),
-                    items: const [
-                      DropdownMenuItem(value: 'auto', child: Text('Automatic')),
-                      DropdownMenuItem(value: 'normal', child: Text('Normal')),
-                      DropdownMenuItem(
-                        value: 'rotated',
-                        child: Text('Rotated'),
-                      ),
-                    ],
-                    onChanged: _isRegenerating
-                        ? null
-                        : (value) {
-                            if (value != null)
-                              setState(() => _orientation = value);
-                          },
+                const SizedBox(height: 10),
+                ElevatedButton.icon(
+                  onPressed: _isCheckingBackend ? null : _runBackendChecks,
+                  icon: _isCheckingBackend
+                      ? const SizedBox.square(
+                          dimension: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.fact_check_outlined),
+                  label: Text(
+                    _isCheckingBackend
+                        ? 'Checking backend...'
+                        : 'Validate and compare layouts',
                   ),
                 ),
+                if (_checksError != null) ...[
+                  const SizedBox(height: 8),
+                  _errorCard(
+                    _checksError!,
+                    onRetry: _runBackendChecks,
+                    busy: _isCheckingBackend,
+                  ),
+                ],
+                if (_planningValidation case final validation?) ...[
+                  const SizedBox(height: 8),
+                  _backendValidationCard(validation),
+                ],
+                if (_comparison case final comparison?) ...[
+                  const SizedBox(height: 8),
+                  _backendComparisonCard(comparison),
+                ],
+                const SizedBox(height: 20),
+                _sectionTitle('Plots (${_result.plots.length})'),
+                const SizedBox(height: 8),
+                if (_result.plots.isEmpty)
+                  const Text('The backend did not return plot geometry.')
+                else
+                  ..._result.plots.map(_plotCard),
+                if (_result.road != null) ...[
+                  const SizedBox(height: 16),
+                  _sectionTitle('Roads'),
+                  _componentCard(
+                    'Internal road',
+                    _result.road!,
+                    extra: 'Width: ${_formatNumber(_result.road!['width'])} m',
+                  ),
+                ],
+                if (_result.commonAreas.isNotEmpty) ...[
+                  const SizedBox(height: 16),
+                  _sectionTitle('Common / open spaces'),
+                  ..._result.commonAreas.map(
+                    (area) => _componentCard(
+                      (area['common_area_id'] ?? area['type'] ?? 'Common area')
+                          .toString(),
+                      area,
+                      extra: 'Type: ${area['type'] ?? 'open space'}',
+                    ),
+                  ),
+                ],
+                if (_result.setbacks != null) ...[
+                  const SizedBox(height: 16),
+                  _sectionTitle('Setbacks'),
+                  _componentCard(
+                    'Setback zone',
+                    _result.setbacks!,
+                    extra:
+                        'Distance: ${_formatNumber(_result.setbacks!['distance'])} m',
+                  ),
+                ],
+                const SizedBox(height: 18),
+                Text(
+                  'Selecting a plot adds an outline in the 3D view and highlights its details here. Original GLB materials remain unchanged.',
+                  style: TextStyle(color: palette.secondaryText, fontSize: 12),
+                ),
               ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _projectHeader(VinyasaPalette palette) {
+    final selected = _selectedPlotId;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: palette.surface,
+        border: Border.all(color: palette.outline),
+        borderRadius: BorderRadius.circular(VinyasaRadii.lg),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final compact = constraints.maxWidth < 520;
+          final metrics = [
+            _headerMetric('LAND AREA', '${_formatNumber(_result.area)} m²'),
+            _headerMetric('PLOTS', '${_result.totalPlots}'),
+            _headerMetric('SELECTED', selected ?? 'None'),
+          ];
+          return compact
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _result.name,
+                      style: const TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w700,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(spacing: 18, runSpacing: 8, children: metrics),
+                  ],
+                )
+              : Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        _result.name,
+                        style: const TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w700,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    ...metrics.map(
+                      (metric) => Padding(
+                        padding: const EdgeInsets.only(left: 22),
+                        child: metric,
+                      ),
+                    ),
+                  ],
+                );
+        },
+      ),
+    );
+  }
+
+  Widget _headerMetric(String label, String value) {
+    final palette = context.vinyasaPalette;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          label,
+          style: TextStyle(
+            color: palette.secondaryText,
+            fontSize: 9,
+            fontFamily: 'IBM Plex Mono',
+            letterSpacing: 1.1,
+          ),
+        ),
+        const SizedBox(height: 3),
+        Text(value, style: const TextStyle(fontWeight: FontWeight.w700)),
+      ],
+    );
+  }
+
+  Widget _plotInspector(VinyasaPalette palette) {
+    if (_selectedPlotId == null) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(
+          color: palette.surface,
+          border: Border.all(color: palette.outline),
+          borderRadius: BorderRadius.circular(VinyasaRadii.md),
+        ),
+        child: Row(
+          children: [
+            Icon(Icons.touch_app_outlined, color: palette.secondaryText),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Select a plot in the masterplan or plot list',
+                style: TextStyle(color: palette.secondaryText),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    final plot = _result.plots.firstWhere(
+      (item) => item['plot_id'] == _selectedPlotId,
+      orElse: () => const {},
+    );
+    if (plot.isEmpty) return const SizedBox.shrink();
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: palette.surface,
+        border: Border.all(color: palette.technicalHighlight),
+        borderRadius: BorderRadius.circular(VinyasaRadii.md),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final actions = OutlinedButton.icon(
+            onPressed: _isRegenerating ? null : _customizeSelectedPlot,
+            icon: const Icon(Icons.tune_rounded),
+            label: const Text('Customize / lock'),
+          );
+          final details = Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                _selectedPlotId!,
+                style: const TextStyle(
+                  fontWeight: FontWeight.w700,
+                  fontFamily: 'IBM Plex Mono',
+                ),
+              ),
+              const SizedBox(height: 5),
+              Text(
+                '${_formatNumber(plot['width'])} × ${_formatNumber(plot['length'])} m',
+              ),
+              Text('Area ${_formatNumber(plot['area'])} m²'),
+            ],
+          );
+          return constraints.maxWidth < 420
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [details, const SizedBox(height: 10), actions],
+                )
+              : Row(
+                  children: [
+                    Expanded(child: details),
+                    actions,
+                  ],
+                );
+        },
+      ),
+    );
+  }
+
+  Widget _layoutEditor(VinyasaPalette palette) {
+    final narrow = MediaQuery.sizeOf(context).width < 560;
+    Widget fieldPair(Widget first, Widget second) => narrow
+        ? Column(children: [first, const SizedBox(height: 10), second])
+        : Row(
+            children: [
+              Expanded(child: first),
+              const SizedBox(width: 10),
+              Expanded(child: second),
+            ],
+          );
+
+    return Card(
+      key: const ValueKey('layout-editor'),
+      color: palette.surface,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _sectionTitle('Edit layout'),
+            const SizedBox(height: 6),
+            Text(
+              'Generate a new layout revision for this project. The current result stays available if generation fails.',
+              style: TextStyle(color: palette.secondaryText, fontSize: 13),
+            ),
+            const SizedBox(height: 12),
+            fieldPair(
+              _numberField('Plot width (m)', _plotWidthController),
+              _numberField('Plot length (m)', _plotLengthController),
+            ),
+            const SizedBox(height: 10),
+            fieldPair(
+              _numberField('Road width (m)', _roadWidthController),
+              _numberField('Setback (m)', _setbackController),
+            ),
+            const SizedBox(height: 10),
+            fieldPair(
+              _numberField('Open space (%)', _openSpaceController),
+              DropdownButtonFormField<String>(
+                value: _orientation,
+                decoration: const InputDecoration(labelText: 'Orientation'),
+                items: const [
+                  DropdownMenuItem(value: 'auto', child: Text('Automatic')),
+                  DropdownMenuItem(value: 'normal', child: Text('Normal')),
+                  DropdownMenuItem(value: 'rotated', child: Text('Rotated')),
+                ],
+                onChanged: _isRegenerating
+                    ? null
+                    : (value) {
+                        if (value != null) {
+                          setState(() => _orientation = value);
+                        }
+                      },
+              ),
             ),
             if (_error != null) ...[
               const SizedBox(height: 10),
@@ -397,6 +938,7 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
             ],
             const SizedBox(height: 12),
             ElevatedButton.icon(
+              key: const ValueKey('regenerate-layout-button'),
               onPressed: _isRegenerating ? null : _regenerate,
               icon: _isRegenerating
                   ? const SizedBox.square(
@@ -408,48 +950,11 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
                 _isRegenerating ? 'Generating...' : 'Regenerate layout',
               ),
             ),
-            const SizedBox(height: 20),
-            _sectionTitle('Plots (${_result.plots.length})'),
-            const SizedBox(height: 8),
-            if (_result.plots.isEmpty)
-              const Text('The backend did not return plot geometry.')
-            else
-              ..._result.plots.map(_plotCard),
-            if (_result.road != null) ...[
-              const SizedBox(height: 16),
-              _sectionTitle('Roads'),
-              _componentCard(
-                'Internal road',
-                _result.road!,
-                extra: 'Width: ${_formatNumber(_result.road!['width'])} m',
-              ),
-            ],
-            if (_result.commonAreas.isNotEmpty) ...[
-              const SizedBox(height: 16),
-              _sectionTitle('Common / open spaces'),
-              ..._result.commonAreas.map(
-                (area) => _componentCard(
-                  (area['common_area_id'] ?? area['type'] ?? 'Common area')
-                      .toString(),
-                  area,
-                  extra: 'Type: ${area['type'] ?? 'open space'}',
-                ),
-              ),
-            ],
-            if (_result.setbacks != null) ...[
-              const SizedBox(height: 16),
-              _sectionTitle('Setbacks'),
-              _componentCard(
-                'Setback zone',
-                _result.setbacks!,
-                extra:
-                    'Distance: ${_formatNumber(_result.setbacks!['distance'])} m',
-              ),
-            ],
-            const SizedBox(height: 18),
-            const Text(
-              'Selecting a plot adds an outline in the 3D view and highlights its details here. Original GLB materials remain unchanged.',
-              style: TextStyle(color: AppTheme.secondaryColor, fontSize: 12),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: _isRegenerating ? null : _generateMixedLayout,
+              icon: const Icon(Icons.dashboard_customize_outlined),
+              label: const Text('Generate mixed plot sizes'),
             ),
           ],
         ),
@@ -457,13 +962,68 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
     );
   }
 
+  Widget _summaryStrip(VinyasaPalette palette, Object? buildingHeight) {
+    final road = _result.road;
+    final commonCount = _result.commonAreas.length;
+    final items = <Widget>[
+      _summaryMetric(
+        'ROAD',
+        road == null ? 'Not generated' : '${_formatNumber(road['width'])} m',
+      ),
+      _summaryMetric(
+        'OPEN SPACE',
+        '$commonCount zone${commonCount == 1 ? '' : 's'}',
+      ),
+      _summaryMetric(
+        'SETBACK',
+        _result.setbacks == null
+            ? 'None'
+            : '${_formatNumber(_result.setbacks!['distance'])} m',
+      ),
+    ];
+    if (buildingHeight is num) {
+      items.add(
+        _summaryMetric('CONCEPTUAL MASS', '${_formatNumber(buildingHeight)} m'),
+      );
+    }
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: palette.elevatedSurface,
+        border: Border(
+          top: BorderSide(color: palette.outline),
+          bottom: BorderSide(color: palette.outline),
+        ),
+      ),
+      child: Wrap(spacing: 24, runSpacing: 10, children: items),
+    );
+  }
+
+  Widget _summaryMetric(String label, String value) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Text(
+        label,
+        style: const TextStyle(
+          fontSize: 9,
+          fontFamily: 'IBM Plex Mono',
+          letterSpacing: 1.0,
+        ),
+      ),
+      const SizedBox(height: 3),
+      Text(value, style: const TextStyle(fontSize: 12)),
+    ],
+  );
+
   Widget _plotCard(Map<String, dynamic> plot) {
+    final palette = context.vinyasaPalette;
     final id = (plot['plot_id'] ?? 'Plot').toString();
     final selected = id == _selectedPlotId;
     return Card(
       color: selected
-          ? AppTheme.primaryColor.withValues(alpha: 0.22)
-          : AppTheme.surfaceColor,
+          ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.22)
+          : palette.surface,
       child: InkWell(
         onTap: () => setState(() => _selectedPlotId = selected ? null : id),
         borderRadius: BorderRadius.circular(12),
@@ -483,6 +1043,14 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
               Text(
                 'Local coordinates (m): ${_formatCoordinates(plot['boundary'])}',
               ),
+              if (selected) ...[
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  onPressed: _isRegenerating ? null : _customizeSelectedPlot,
+                  icon: const Icon(Icons.tune_rounded),
+                  label: const Text('Customize and lock plot'),
+                ),
+              ],
             ],
           ),
         ),
@@ -514,8 +1082,9 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
     Map<String, dynamic> component, {
     required String extra,
   }) {
+    final palette = context.vinyasaPalette;
     return Card(
-      color: AppTheme.surfaceColor,
+      color: palette.surface,
       child: Padding(
         padding: const EdgeInsets.all(14),
         child: Column(
@@ -535,6 +1104,7 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
   }
 
   Widget _recommendationCard(Map<String, dynamic> recommendation) {
+    final palette = context.vinyasaPalette;
     final candidates = recommendation['candidate_scores'];
     final candidateRows = <Widget>[];
     if (candidates is Map) {
@@ -565,7 +1135,7 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
     }
 
     return Card(
-      color: AppTheme.surfaceColor,
+      color: palette.surface,
       child: Padding(
         padding: const EdgeInsets.all(14),
         child: Column(
@@ -586,28 +1156,19 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
             ),
             Text(
               'Ranking method: ${recommendation['method'] ?? 'Unavailable'}',
-              style: const TextStyle(
-                color: AppTheme.secondaryColor,
-                fontSize: 12,
-              ),
+              style: TextStyle(color: palette.secondaryText, fontSize: 12),
             ),
             if (recommendation['training_status'] is String)
               Text(
                 'Training status: ${recommendation['training_status']}',
-                style: const TextStyle(
-                  color: AppTheme.secondaryColor,
-                  fontSize: 12,
-                ),
+                style: TextStyle(color: palette.secondaryText, fontSize: 12),
               ),
             if (recommendation['fallback_reason'] is String)
               Padding(
                 padding: const EdgeInsets.only(top: 6),
                 child: Text(
                   recommendation['fallback_reason'] as String,
-                  style: const TextStyle(
-                    color: AppTheme.secondaryColor,
-                    fontSize: 12,
-                  ),
+                  style: TextStyle(color: palette.secondaryText, fontSize: 12),
                 ),
               ),
             if (candidateRows.isNotEmpty) ...[
@@ -619,10 +1180,7 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
                 padding: const EdgeInsets.only(top: 6),
                 child: Text(
                   recommendation['training_limitations'] as String,
-                  style: const TextStyle(
-                    color: AppTheme.secondaryColor,
-                    fontSize: 11,
-                  ),
+                  style: TextStyle(color: palette.secondaryText, fontSize: 11),
                 ),
               )
             else if (recommendation['score_explanation'] is String)
@@ -630,10 +1188,7 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
                 padding: const EdgeInsets.only(top: 6),
                 child: Text(
                   recommendation['score_explanation'] as String,
-                  style: const TextStyle(
-                    color: AppTheme.secondaryColor,
-                    fontSize: 11,
-                  ),
+                  style: TextStyle(color: palette.secondaryText, fontSize: 11),
                 ),
               ),
           ],
@@ -643,6 +1198,7 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
   }
 
   Widget _classificationCard(Map<String, dynamic> classification) {
+    final palette = context.vinyasaPalette;
     final classifications = classification['classifications'];
     final explanations = classification['explanations'];
     final features = classification['features'];
@@ -659,10 +1215,7 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
               padding: const EdgeInsets.only(top: 5),
               child: Text(
                 '${tag.replaceAll('_', ' ')}: $explanation',
-                style: const TextStyle(
-                  color: AppTheme.secondaryColor,
-                  fontSize: 12,
-                ),
+                style: TextStyle(color: palette.secondaryText, fontSize: 12),
               ),
             ),
           );
@@ -674,7 +1227,7 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
         ? Map<String, dynamic>.from(features)
         : <String, dynamic>{};
     return Card(
-      color: AppTheme.surfaceColor,
+      color: palette.surface,
       child: Padding(
         padding: const EdgeInsets.all(14),
         child: Column(
@@ -716,12 +1269,13 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
   }
 
   Widget _backendValidationCard(Map<String, dynamic> validation) {
+    final palette = context.vinyasaPalette;
     final errors = validation['errors'];
     final warnings = validation['warnings'];
     final suggestions = validation['suggestions'];
     final isValid = validation['is_valid'] == true;
     return Card(
-      color: AppTheme.surfaceColor,
+      color: palette.surface,
       child: Padding(
         padding: const EdgeInsets.all(14),
         child: Column(
@@ -735,7 +1289,7 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
             Text(
               isValid ? 'Valid layout' : 'Invalid layout',
               style: TextStyle(
-                color: isValid ? AppTheme.primaryColor : AppTheme.errorColor,
+                color: isValid ? palette.success : palette.error,
                 fontWeight: FontWeight.w600,
               ),
             ),
@@ -763,10 +1317,11 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
   }
 
   Widget _backendComparisonCard(Map<String, dynamic> comparison) {
+    final palette = context.vinyasaPalette;
     final alternatives = comparison['alternatives'];
     final reasons = comparison['recommendation_reasons'];
     return Card(
-      color: AppTheme.surfaceColor,
+      color: palette.surface,
       child: Padding(
         padding: const EdgeInsets.all(14),
         child: Column(
@@ -800,9 +1355,7 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
                         ' · ${valid ? 'valid' : 'invalid'}'
                         '${report['layout_id'] == comparison['recommended_layout_id'] ? ' · recommended' : ''}',
                         style: TextStyle(
-                          color: valid
-                              ? AppTheme.primaryColor
-                              : AppTheme.errorColor,
+                          color: valid ? palette.success : palette.error,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -829,18 +1382,22 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
     );
   }
 
-  Widget _validationMessage(String message, {bool isError = false}) => Padding(
-    padding: const EdgeInsets.only(top: 4),
-    child: Text(
-      message,
-      style: TextStyle(
-        color: isError ? AppTheme.errorColor : AppTheme.secondaryColor,
-        fontSize: 12,
+  Widget _validationMessage(String message, {bool isError = false}) {
+    final palette = context.vinyasaPalette;
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Text(
+        message,
+        style: TextStyle(
+          color: isError ? palette.error : palette.secondaryText,
+          fontSize: 12,
+        ),
       ),
-    ),
-  );
+    );
+  }
 
   Widget _layoutComparisonCard() {
+    final palette = context.vinyasaPalette;
     final optimization = _result.layout?['optimization_metrics'];
     if (optimization is! Map) return const SizedBox.shrink();
     final normal = optimization['normal_candidate_metrics'];
@@ -881,8 +1438,8 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
                   : 'Failed validation',
               style: TextStyle(
                 color: value['is_valid'] == true
-                    ? AppTheme.primaryColor
-                    : AppTheme.errorColor,
+                    ? palette.success
+                    : palette.error,
                 fontSize: 12,
               ),
             ),
@@ -890,7 +1447,7 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
               ...errors.whereType<String>().map(
                 (error) => Text(
                   error,
-                  style: TextStyle(color: AppTheme.errorColor, fontSize: 11),
+                  style: TextStyle(color: palette.error, fontSize: 11),
                 ),
               ),
           ],
@@ -899,7 +1456,7 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
     }
 
     return Card(
-      color: AppTheme.surfaceColor,
+      color: palette.surface,
       child: Padding(
         padding: const EdgeInsets.all(14),
         child: Column(
@@ -912,9 +1469,9 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
             candidate('normal', normal),
             candidate('rotated', rotated),
             const SizedBox(height: 6),
-            const Text(
+            Text(
               'Only independently validated alternatives are eligible for recommendation. The selected alternative is the geometry exported to the GLB.',
-              style: TextStyle(color: AppTheme.secondaryColor, fontSize: 11),
+              style: TextStyle(color: palette.secondaryText, fontSize: 11),
             ),
           ],
         ),
@@ -923,9 +1480,10 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
   }
 
   Widget _governmentRuleCard(Map<String, dynamic> validation) {
+    final palette = context.vinyasaPalette;
     final warnings = validation['warnings'];
     return Card(
-      color: AppTheme.surfaceColor,
+      color: palette.surface,
       child: Padding(
         padding: const EdgeInsets.all(14),
         child: Column(
@@ -948,8 +1506,8 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
                   padding: const EdgeInsets.only(top: 4),
                   child: Text(
                     warning,
-                    style: const TextStyle(
-                      color: AppTheme.secondaryColor,
+                    style: TextStyle(
+                      color: palette.secondaryText,
                       fontSize: 12,
                     ),
                   ),
@@ -962,17 +1520,18 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
   }
 
   Widget _warningsCard(List<String> warnings) {
+    final palette = context.vinyasaPalette;
     return Card(
-      color: AppTheme.errorColor.withValues(alpha: 0.1),
+      color: palette.error.withValues(alpha: 0.1),
       child: Padding(
         padding: const EdgeInsets.all(14),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
+            Text(
               'Layout warnings',
               style: TextStyle(
-                color: AppTheme.errorColor,
+                color: palette.error,
                 fontWeight: FontWeight.bold,
               ),
             ),
@@ -980,10 +1539,7 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
             ...warnings.map(
               (warning) => Padding(
                 padding: const EdgeInsets.only(top: 3),
-                child: Text(
-                  warning,
-                  style: const TextStyle(color: AppTheme.errorColor),
-                ),
+                child: Text(warning, style: TextStyle(color: palette.error)),
               ),
             ),
           ],
@@ -1002,14 +1558,15 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
   }
 
   Widget _measurementCard(String label, String value) {
+    final palette = context.vinyasaPalette;
     return Card(
-      color: AppTheme.surfaceColor,
+      color: palette.surface,
       child: ListTile(
         title: Text(label),
         trailing: Text(
           value,
-          style: const TextStyle(
-            color: AppTheme.primaryColor,
+          style: TextStyle(
+            color: Theme.of(context).colorScheme.primary,
             fontWeight: FontWeight.bold,
           ),
         ),
@@ -1027,10 +1584,11 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
     required VoidCallback onRetry,
     bool busy = false,
   }) {
+    final palette = context.vinyasaPalette;
     return Card(
-      color: AppTheme.errorColor.withValues(alpha: 0.12),
+      color: palette.error.withValues(alpha: 0.12),
       child: ListTile(
-        title: Text(error, style: TextStyle(color: AppTheme.errorColor)),
+        title: Text(error, style: TextStyle(color: palette.error)),
         trailing: IconButton(
           tooltip: 'Retry',
           onPressed: _isRegenerating || busy ? null : onRetry,
@@ -1039,6 +1597,447 @@ class _LandResultsScreenState extends State<LandResultsScreen> {
       ),
     );
   }
+}
+
+class _LayoutBlueprint extends StatelessWidget {
+  const _LayoutBlueprint({
+    super.key,
+    required this.result,
+    required this.selectedPlotId,
+    required this.onPlotSelected,
+  });
+
+  final LandGenerationResult result;
+  final String? selectedPlotId;
+  final ValueChanged<String> onPlotSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.vinyasaPalette;
+    final painter = _BlueprintPainter(
+      result: result,
+      selectedPlotId: selectedPlotId,
+      primary: const Color(0xFF52B9E5),
+      plotFill: const Color(0xFF255570),
+      parkFill: const Color(0xFF6E907B),
+      roadFill: const Color(0xFF8196A6),
+      boundary: palette.foreground,
+    );
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(16),
+      child: Container(
+        key: const ValueKey('vinyasa-2d-blueprint'),
+        decoration: BoxDecoration(
+          color: const Color(0xFF0B1722),
+          border: Border.all(
+            color: const Color(0xFF255570).withValues(alpha: 0.72),
+          ),
+        ),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            return GestureDetector(
+              onTapUp: (details) {
+                final plotId = painter.hitTestPlot(details.localPosition);
+                if (plotId != null) onPlotSelected(plotId);
+              },
+              child: CustomPaint(
+                painter: painter,
+                child: const SizedBox.expand(),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _BlueprintPainter extends CustomPainter {
+  _BlueprintPainter({
+    required this.result,
+    required this.selectedPlotId,
+    required this.primary,
+    required this.plotFill,
+    required this.parkFill,
+    required this.roadFill,
+    required this.boundary,
+  });
+
+  final LandGenerationResult result;
+  final String? selectedPlotId;
+  final Color primary;
+  final Color plotFill;
+  final Color parkFill;
+  final Color roadFill;
+  final Color boundary;
+  final Map<String, Rect> _plotRects = {};
+
+  String? hitTestPlot(Offset point) {
+    for (final entry in _plotRects.entries) {
+      if (entry.value.contains(point)) return entry.key;
+    }
+    return null;
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final layout = result.layout;
+    final landPoints =
+        _coordinateRing(layout?['land_boundary'] ?? layout?['boundary'])
+            .isNotEmpty
+        ? _coordinateRing(layout?['land_boundary'] ?? layout?['boundary'])
+        : result.boundary;
+
+    if (landPoints.isEmpty) return;
+
+    final xs = landPoints.map((point) => point[0]).toList();
+    final ys = landPoints.map((point) => point[1]).toList();
+    final minX = xs.reduce((a, b) => a < b ? a : b);
+    final maxX = xs.reduce((a, b) => a > b ? a : b);
+    final minY = ys.reduce((a, b) => a < b ? a : b);
+    final maxY = ys.reduce((a, b) => a > b ? a : b);
+    final worldWidth = (maxX - minX).abs();
+    final worldHeight = (maxY - minY).abs();
+    if (worldWidth <= 0 || worldHeight <= 0) return;
+
+    const padding = 34.0;
+    final scale = ((size.width - padding * 2) / worldWidth)
+        .clamp(0.0, (size.height - padding * 2) / worldHeight)
+        .toDouble();
+    final offsetX = (size.width - worldWidth * scale) / 2;
+    final offsetY = (size.height - worldHeight * scale) / 2;
+    Offset transform(List<double> point) => Offset(
+      offsetX + (point[0] - minX) * scale,
+      offsetY + (maxY - point[1]) * scale,
+    );
+
+    final gridPaint = Paint()
+      ..color = const Color(0xFF255570).withValues(alpha: 0.38)
+      ..strokeWidth = 0.65;
+    const gridMeters = 5.0;
+    for (double x = minX; x <= maxX + 0.001; x += gridMeters) {
+      final a = transform([x, minY]);
+      final b = transform([x, maxY]);
+      canvas.drawLine(a, b, gridPaint);
+    }
+    for (double y = minY; y <= maxY + 0.001; y += gridMeters) {
+      final a = transform([minX, y]);
+      final b = transform([maxX, y]);
+      canvas.drawLine(a, b, gridPaint);
+    }
+
+    _plotRects.clear();
+    final occupiedLabels = <Rect>[];
+
+    void drawGeometry(Object? geometry, Color fill, {bool dashed = false}) {
+      final ring = _geometryRing(geometry);
+      if (ring.length < 3) return;
+      final path = Path()
+        ..moveTo(transform(ring.first).dx, transform(ring.first).dy);
+      for (final point in ring.skip(1)) {
+        final translated = transform(point);
+        path.lineTo(translated.dx, translated.dy);
+      }
+      path.close();
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = fill.withValues(alpha: 0.82)
+          ..style = PaintingStyle.fill,
+      );
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = dashed ? primary.withValues(alpha: 0.72) : boundary
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = dashed ? 1.2 : 1.6,
+      );
+    }
+
+    final road = layout?['road'];
+    if (road is Map) drawGeometry(road['geometry'], roadFill);
+
+    final setbacks = layout?['setbacks'];
+    if (setbacks is Map) {
+      drawGeometry(
+        setbacks['geometry'],
+        const Color(0xFF8196A6).withValues(alpha: 0.12),
+        dashed: true,
+      );
+    }
+
+    final commonAreas = layout?['common_areas'];
+    if (commonAreas is List) {
+      for (final area in commonAreas.whereType<Map>()) {
+        drawGeometry(area['geometry'], parkFill);
+      }
+    }
+
+    for (final plot in result.plots) {
+      final ring = _coordinateRing(plot['boundary']);
+      if (ring.length < 3) continue;
+      final plotId = (plot['plot_id'] ?? '').toString();
+      final path = Path()
+        ..moveTo(transform(ring.first).dx, transform(ring.first).dy);
+      for (final point in ring.skip(1)) {
+        final translated = transform(point);
+        path.lineTo(translated.dx, translated.dy);
+      }
+      path.close();
+      final plottedPoints = ring.map(transform).toList();
+      final xs = plottedPoints.map((point) => point.dx);
+      final ys = plottedPoints.map((point) => point.dy);
+      final plotRect = Rect.fromLTRB(
+        xs.reduce((a, b) => a < b ? a : b),
+        ys.reduce((a, b) => a < b ? a : b),
+        xs.reduce((a, b) => a > b ? a : b),
+        ys.reduce((a, b) => a > b ? a : b),
+      );
+      _plotRects[plotId] = plotRect;
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = plotId == selectedPlotId
+              ? primary.withValues(alpha: 0.48)
+              : plotFill.withValues(alpha: 0.74)
+          ..style = PaintingStyle.fill,
+      );
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = plotId == selectedPlotId ? const Color(0xFFE4EDF5) : primary
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = plotId == selectedPlotId ? 2.4 : 1.5,
+      );
+      final center = transform(_polygonCenter(ring));
+      if (plotRect.width >= 28 && plotRect.height >= 18) {
+        final showSize = plotRect.width >= 56 && plotRect.height >= 34;
+        final label = showSize ? '$plotId\n${_plotSize(plot)}' : plotId;
+        final fontSize = showSize ? 8.0 : 7.5;
+        final textPainter = TextPainter(
+          text: TextSpan(
+            text: label,
+            style: TextStyle(
+              color: const Color(0xFFE4EDF5),
+              fontSize: fontSize,
+              fontFamily: 'IBM Plex Mono',
+              height: 1.12,
+            ),
+          ),
+          textAlign: TextAlign.center,
+          textDirection: TextDirection.ltr,
+        )..layout(maxWidth: (plotRect.width - 8).clamp(16.0, 72.0));
+        var labelLeft = center.dx - textPainter.width / 2;
+        var labelTop = center.dy - textPainter.height / 2;
+        labelLeft = labelLeft.clamp(
+          plotRect.left + 4,
+          plotRect.right - textPainter.width - 4,
+        );
+        labelTop = labelTop.clamp(
+          plotRect.top + 3,
+          plotRect.bottom - textPainter.height - 3,
+        );
+        final labelRect = Rect.fromLTWH(
+          labelLeft,
+          labelTop,
+          textPainter.width,
+          textPainter.height,
+        );
+        if (blueprintLabelFits(
+          polygonBounds: plotRect,
+          label: labelRect,
+          occupied: occupiedLabels,
+          polygon: plottedPoints,
+        )) {
+          textPainter.paint(canvas, Offset(labelLeft, labelTop));
+          occupiedLabels.add(labelRect.inflate(2));
+        }
+      }
+    }
+
+    final landRing = _coordinateRing(landPoints);
+    if (landRing.length >= 3) {
+      final path = Path()
+        ..moveTo(transform(landRing.first).dx, transform(landRing.first).dy);
+      for (final point in landRing.skip(1)) {
+        final translated = transform(point);
+        path.lineTo(translated.dx, translated.dy);
+      }
+      path.close();
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = boundary
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.4,
+      );
+    }
+
+    final scaleWidth = worldWidth * scale;
+    final scaleLabel = '${worldWidth.toStringAsFixed(1)} m';
+    final scaleText = TextPainter(
+      text: TextSpan(
+        text: scaleLabel,
+        style: const TextStyle(
+          color: Color(0xFFA9C1D2),
+          fontSize: 10,
+          fontFamily: 'IBM Plex Mono',
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    canvas.drawLine(
+      Offset(18, size.height - 18),
+      Offset(18 + scaleWidth.clamp(40.0, 120.0), size.height - 18),
+      Paint()
+        ..color = primary
+        ..strokeWidth = 2,
+    );
+    scaleText.paint(canvas, Offset(18, size.height - 34));
+  }
+
+  String _plotSize(Map<String, dynamic> plot) {
+    final width = plot['width'];
+    final length = plot['length'];
+    if (width is num && length is num) {
+      return '${width.toStringAsFixed(1)} x ${length.toStringAsFixed(1)} m';
+    }
+    final area = plot['area'];
+    return area is num ? '${area.toStringAsFixed(1)} m2' : '';
+  }
+
+  List<List<double>> _coordinateRing(Object? value) {
+    if (value is! List) return [];
+    final ring = <List<double>>[];
+    void collect(Object? item) {
+      if (item is List &&
+          item.length == 2 &&
+          item[0] is num &&
+          item[1] is num) {
+        ring.add([(item[0] as num).toDouble(), (item[1] as num).toDouble()]);
+        return;
+      }
+      if (item is List) {
+        for (final nested in item) collect(nested);
+      }
+    }
+
+    collect(value);
+    return ring;
+  }
+
+  List<List<double>> _geometryRing(Object? geometry) {
+    if (geometry is! Map) return [];
+    return _coordinateRing(geometry['coordinates']);
+  }
+
+  List<double> _polygonCenter(List<List<double>> ring) {
+    if (ring.isEmpty) return [0, 0];
+    double sumX = 0;
+    double sumY = 0;
+    for (final point in ring) {
+      sumX += point[0];
+      sumY += point[1];
+    }
+    return [sumX / ring.length, sumY / ring.length];
+  }
+
+  @override
+  bool shouldRepaint(covariant _BlueprintPainter oldDelegate) =>
+      oldDelegate.result != result ||
+      oldDelegate.selectedPlotId != selectedPlotId;
+}
+
+bool blueprintLabelFits({
+  required Rect polygonBounds,
+  required Rect label,
+  required List<Rect> occupied,
+  List<Offset>? polygon,
+}) {
+  if (!polygonBounds.overlaps(label) ||
+      label.left < polygonBounds.left + 3 ||
+      label.top < polygonBounds.top + 3 ||
+      label.right > polygonBounds.right - 3 ||
+      label.bottom > polygonBounds.bottom - 3) {
+    return false;
+  }
+  if (polygon != null && !_labelContainedByPolygon(label, polygon)) {
+    return false;
+  }
+  return occupied.every((rect) => !rect.overlaps(label));
+}
+
+bool _labelContainedByPolygon(Rect label, List<Offset> polygon) {
+  if (polygon.length < 3) return false;
+  final corners = [
+    label.topLeft,
+    label.topRight,
+    label.bottomRight,
+    label.bottomLeft,
+  ];
+  if (!corners.every((point) => _polygonContainsPoint(point, polygon))) {
+    return false;
+  }
+
+  final labelEdges = List.generate(
+    corners.length,
+    (index) => (corners[index], corners[(index + 1) % corners.length]),
+  );
+  for (var index = 0; index < polygon.length; index++) {
+    final start = polygon[index];
+    final end = polygon[(index + 1) % polygon.length];
+    if (label.contains(start) || label.contains(end)) return false;
+    if (labelEdges.any(
+      (edge) => _segmentsIntersect(start, end, edge.$1, edge.$2),
+    )) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool _polygonContainsPoint(Offset point, List<Offset> polygon) {
+  var inside = false;
+  for (
+    var index = 0, previous = polygon.length - 1;
+    index < polygon.length;
+    previous = index++
+  ) {
+    final currentPoint = polygon[index];
+    final previousPoint = polygon[previous];
+    final crossesHorizontalRay =
+        (currentPoint.dy > point.dy) != (previousPoint.dy > point.dy);
+    if (!crossesHorizontalRay) continue;
+    final intersectionX =
+        (previousPoint.dx - currentPoint.dx) *
+            (point.dy - currentPoint.dy) /
+            (previousPoint.dy - currentPoint.dy) +
+        currentPoint.dx;
+    if (point.dx < intersectionX) inside = !inside;
+  }
+  return inside;
+}
+
+bool _segmentsIntersect(Offset a, Offset b, Offset c, Offset d) {
+  double cross(Offset first, Offset second, Offset point) =>
+      (second.dx - first.dx) * (point.dy - first.dy) -
+      (second.dy - first.dy) * (point.dx - first.dx);
+
+  bool onSegment(Offset start, Offset end, Offset point) =>
+      point.dx >= (start.dx < end.dx ? start.dx : end.dx) &&
+      point.dx <= (start.dx > end.dx ? start.dx : end.dx) &&
+      point.dy >= (start.dy < end.dy ? start.dy : end.dy) &&
+      point.dy <= (start.dy > end.dy ? start.dy : end.dy);
+
+  final abc = cross(a, b, c);
+  final abd = cross(a, b, d);
+  final cda = cross(c, d, a);
+  final cdb = cross(c, d, b);
+  if (abc == 0 && onSegment(a, b, c)) return true;
+  if (abd == 0 && onSegment(a, b, d)) return true;
+  if (cda == 0 && onSegment(c, d, a)) return true;
+  if (cdb == 0 && onSegment(c, d, b)) return true;
+  return (abc > 0) != (abd > 0) && (cda > 0) != (cdb > 0);
 }
 
 String _formatNumber(Object? value) {

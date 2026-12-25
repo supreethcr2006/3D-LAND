@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:landgen_3d/core/network/auth_session_service.dart';
+import 'package:landgen_3d/core/network/auth_startup_controller.dart';
 
 class MemoryCredentialStore implements AuthCredentialStore {
   String? value;
@@ -23,58 +24,88 @@ class MemoryCredentialStore implements AuthCredentialStore {
 }
 
 void main() {
-  final supabaseUri = Uri.parse('https://project.supabase.co');
+  final apiUri = Uri.parse('http://127.0.0.1:8000');
+
+  test('creates one local guest session and restores it securely', () async {
+    final store = MemoryCredentialStore();
+    var sessionRequests = 0;
+    final service = AuthSessionService(
+      client: MockClient((request) async {
+        sessionRequests++;
+        expect(request.method, 'POST');
+        expect(request.url, apiUri.replace(path: '/api/v1/auth/guest'));
+        expect(jsonDecode(request.body), isEmpty);
+        return http.Response(
+          jsonEncode({
+            'access_token': 'guest-access-token',
+            'refresh_token': 'guest-refresh-token',
+            'expires_in': 900,
+            'user': {'id': 'guest-1', 'is_guest': true},
+          }),
+          201,
+        );
+      }),
+      credentialStore: store,
+      apiUri: apiUri,
+    );
+
+    final tokens = await Future.wait([
+      service.getAccessToken(),
+      service.getAccessToken(),
+    ]);
+
+    expect(tokens, ['guest-access-token', 'guest-access-token']);
+    expect(sessionRequests, 1);
+    expect(store.value, isNotNull);
+
+    final restored = AuthSessionService(
+      client: MockClient((_) async => fail('No request expected')),
+      credentialStore: store,
+      apiUri: apiUri,
+    );
+    expect(await restored.getAccessToken(), 'guest-access-token');
+  });
 
   test(
-    'creates one anonymous session and restores it from secure storage',
+    'replaces a stale Supabase session with a local guest session',
     () async {
-      final store = MemoryCredentialStore();
-      var signupRequests = 0;
+      final store = MemoryCredentialStore()
+        ..value = jsonEncode({
+          'access_token': 'old-supabase-access-token',
+          'refresh_token': 'old-supabase-refresh-token',
+          'expires_at': DateTime.now()
+              .add(const Duration(hours: 1))
+              .toUtc()
+              .toIso8601String(),
+          'user': {'id': 'old-user', 'is_anonymous': true},
+        });
+      var guestRequests = 0;
       final service = AuthSessionService(
         client: MockClient((request) async {
-          signupRequests++;
-          expect(request.method, 'POST');
-          expect(request.url.path, '/auth/v1/signup');
-          expect(request.headers['apikey'], 'publishable-test-key');
-          expect(jsonDecode(request.body), {'data': <String, Object?>{}});
+          guestRequests++;
+          expect(request.url, apiUri.replace(path: '/api/v1/auth/guest'));
           return http.Response(
             jsonEncode({
-              'access_token': 'guest-access-token',
-              'refresh_token': 'guest-refresh-token',
-              'expires_in': 3600,
-              'user': {'id': 'guest-1', 'is_anonymous': true},
+              'access_token': 'local-access-token',
+              'refresh_token': 'local-refresh-token',
+              'expires_in': 900,
+              'user': {'id': 'local-user', 'is_guest': true},
             }),
-            200,
+            201,
           );
         }),
         credentialStore: store,
-        supabaseUri: supabaseUri,
-        publishableKey: 'publishable-test-key',
+        apiUri: apiUri,
       );
 
-      final tokens = await Future.wait([
-        service.getAccessToken(),
-        service.getAccessToken(),
-      ]);
-
-      expect(tokens, ['guest-access-token', 'guest-access-token']);
-      expect(signupRequests, 1);
-      expect(store.value, isNotNull);
-
-      final restored = AuthSessionService(
-        client: MockClient(
-          (_) async => fail('A valid session should not refresh'),
-        ),
-        credentialStore: store,
-        supabaseUri: supabaseUri,
-        publishableKey: 'publishable-test-key',
-      );
-      expect(await restored.getAccessToken(), 'guest-access-token');
+      expect(await service.getAccessToken(), 'local-access-token');
+      expect(guestRequests, 1);
+      expect(jsonDecode(store.value!)['user']['id'], 'local-user');
     },
   );
 
   test(
-    'refreshes an expired guest session before returning an access token',
+    'refreshes an expired local guest token and rotates credentials',
     () async {
       final store = MemoryCredentialStore()
         ..value = jsonEncode({
@@ -84,13 +115,12 @@ void main() {
               .subtract(const Duration(minutes: 1))
               .toUtc()
               .toIso8601String(),
-          'user': {'id': 'guest-1', 'is_anonymous': true},
+          'user': {'id': 'guest-1', 'is_guest': true},
         });
       final service = AuthSessionService(
         client: MockClient((request) async {
           expect(request.method, 'POST');
-          expect(request.url.path, '/auth/v1/token');
-          expect(request.url.queryParameters['grant_type'], 'refresh_token');
+          expect(request.url, apiUri.replace(path: '/api/v1/auth/refresh'));
           expect(jsonDecode(request.body), {
             'refresh_token': 'guest-refresh-token',
           });
@@ -98,15 +128,14 @@ void main() {
             jsonEncode({
               'access_token': 'refreshed-access-token',
               'refresh_token': 'rotated-refresh-token',
-              'expires_in': 3600,
-              'user': {'id': 'guest-1', 'is_anonymous': true},
+              'expires_in': 900,
+              'user': {'id': 'guest-1', 'is_guest': true},
             }),
             200,
           );
         }),
         credentialStore: store,
-        supabaseUri: supabaseUri,
-        publishableKey: 'publishable-test-key',
+        apiUri: apiUri,
       );
 
       expect(await service.getAccessToken(), 'refreshed-access-token');
@@ -117,140 +146,89 @@ void main() {
     },
   );
 
+  test('retains the current session on a transient refresh failure', () async {
+    final store = MemoryCredentialStore()
+      ..value = jsonEncode({
+        'access_token': 'expired-access-token',
+        'refresh_token': 'guest-refresh-token',
+        'expires_at': DateTime.now()
+            .subtract(const Duration(minutes: 1))
+            .toUtc()
+            .toIso8601String(),
+        'user': {'id': 'guest-1', 'is_guest': true},
+      });
+    final service = AuthSessionService(
+      client: MockClient(
+        (_) async => http.Response(
+          jsonEncode({'detail': 'Temporary service outage'}),
+          503,
+        ),
+      ),
+      credentialStore: store,
+      apiUri: apiUri,
+    );
+
+    await expectLater(
+      service.getAccessToken(),
+      throwsA(isA<LandAuthException>()),
+    );
+
+    expect(store.value, isNotNull);
+    expect(jsonDecode(store.value!)['refresh_token'], 'guest-refresh-token');
+    expect(service.currentSession?.user['id'], 'guest-1');
+  });
+
+  test('logout sends the bearer token and clears saved credentials', () async {
+    final store = MemoryCredentialStore()
+      ..value = jsonEncode({
+        'access_token': 'guest-access-token',
+        'refresh_token': 'guest-refresh-token',
+        'expires_at': DateTime.now()
+            .add(const Duration(hours: 1))
+            .toUtc()
+            .toIso8601String(),
+        'user': {'id': 'guest-1', 'is_guest': true},
+      });
+    final service = AuthSessionService(
+      client: MockClient((request) async {
+        expect(request.url, apiUri.replace(path: '/api/v1/auth/logout'));
+        expect(request.headers['authorization'], 'Bearer guest-access-token');
+        return http.Response('', 204);
+      }),
+      credentialStore: store,
+      apiUri: apiUri,
+    );
+
+    await service.restoreSession();
+    await service.signOut();
+
+    expect(store.value, isNull);
+    expect(service.currentSession, isNull);
+  });
+
   test(
-    'retains a guest session when token refresh temporarily fails',
+    'startup reports local guest-session failure without blocking retry',
     () async {
-      final store = MemoryCredentialStore()
-        ..value = jsonEncode({
-          'access_token': 'expired-access-token',
-          'refresh_token': 'guest-refresh-token',
-          'expires_at': DateTime.now()
-              .subtract(const Duration(minutes: 1))
-              .toUtc()
-              .toIso8601String(),
-          'user': {'id': 'guest-1', 'is_anonymous': true},
-        });
       final service = AuthSessionService(
         client: MockClient(
           (_) async => http.Response(
-            jsonEncode({'message': 'Temporary service outage'}),
+            jsonEncode({'detail': 'Local storage unavailable'}),
             503,
           ),
         ),
-        credentialStore: store,
-        supabaseUri: supabaseUri,
-        publishableKey: 'publishable-test-key',
-      );
-
-      await expectLater(
-        service.getAccessToken(),
-        throwsA(isA<LandAuthException>()),
-      );
-
-      expect(store.value, isNotNull);
-      expect(jsonDecode(store.value!)['refresh_token'], 'guest-refresh-token');
-      expect(service.currentSession?.user['id'], 'guest-1');
-    },
-  );
-
-  test(
-    'shares concurrent guest token refreshes to preserve rotated tokens',
-    () async {
-      final store = MemoryCredentialStore()
-        ..value = jsonEncode({
-          'access_token': 'expired-access-token',
-          'refresh_token': 'guest-refresh-token',
-          'expires_at': DateTime.now()
-              .subtract(const Duration(minutes: 1))
-              .toUtc()
-              .toIso8601String(),
-          'user': {'id': 'guest-1', 'is_anonymous': true},
-        });
-      var refreshRequests = 0;
-      final service = AuthSessionService(
-        client: MockClient((_) async {
-          final requestIndex = ++refreshRequests;
-          await Future<void>.delayed(const Duration(milliseconds: 25));
-          return http.Response(
-            jsonEncode({
-              'access_token': 'refreshed-access-$requestIndex',
-              'refresh_token': 'rotated-refresh-$requestIndex',
-              'expires_in': requestIndex == 1 ? 1 : 3600,
-              'user': {'id': 'guest-1', 'is_anonymous': true},
-            }),
-            200,
-          );
-        }),
-        credentialStore: store,
-        supabaseUri: supabaseUri,
-        publishableKey: 'publishable-test-key',
-      );
-
-      expect(
-        (await service.restoreSession())?.accessToken,
-        'refreshed-access-1',
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 1100));
-      final tokens = await Future.wait([
-        service.getAccessToken(),
-        service.getAccessToken(),
-      ]);
-
-      expect(tokens, ['refreshed-access-2', 'refreshed-access-2']);
-      expect(refreshRequests, 2);
-      expect(jsonDecode(store.value!)['refresh_token'], 'rotated-refresh-2');
-    },
-  );
-
-  test(
-    'does not replace a guest identity if refresh returns a different user',
-    () async {
-      final store = MemoryCredentialStore()
-        ..value = jsonEncode({
-          'access_token': 'expired-access-token',
-          'refresh_token': 'guest-refresh-token',
-          'expires_at': DateTime.now()
-              .subtract(const Duration(minutes: 1))
-              .toUtc()
-              .toIso8601String(),
-          'user': {'id': 'guest-1', 'is_anonymous': true},
-        });
-      final service = AuthSessionService(
-        client: MockClient(
-          (_) async => http.Response(
-            jsonEncode({
-              'access_token': 'other-user-token',
-              'refresh_token': 'other-user-refresh',
-              'expires_in': 3600,
-              'user': {'id': 'guest-2', 'is_anonymous': true},
-            }),
-            200,
-          ),
-        ),
-        credentialStore: store,
-        supabaseUri: supabaseUri,
-        publishableKey: 'publishable-test-key',
-      );
-
-      await expectLater(
-        service.getAccessToken(),
-        throwsA(isA<LandAuthException>()),
-      );
-
-      expect(jsonDecode(store.value!)['refresh_token'], 'guest-refresh-token');
-      expect(service.currentSession?.user['id'], 'guest-1');
-    },
-  );
-
-  test(
-    'does not require Supabase for legacy unauthenticated API use',
-    () async {
-      final service = AuthSessionService(
-        client: MockClient((_) async => fail('No request expected')),
         credentialStore: MemoryCredentialStore(),
+        apiUri: apiUri,
       );
+      final controller = AuthStartupController(service);
 
-      expect(await service.getAccessToken(), isNull);
+      await controller.start();
+
+      expect(controller.status, AuthStartupStatus.unavailable);
+      expect(controller.message, contains('Local guest session'));
+
+      await controller.retry();
+      expect(controller.status, AuthStartupStatus.unavailable);
+      controller.dispose();
     },
   );
 }

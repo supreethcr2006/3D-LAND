@@ -1,20 +1,21 @@
 import logging
 import json
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
+from uuid import uuid4
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import ValidationError
-from sqlalchemy import text
-from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
 from app import graphics_integration as graphics_integration_module
-from app.auth import AuthenticatedUser, get_optional_current_user
+from app.auth import AuthenticatedUser, get_optional_current_user, session_store
+from app.auth_routes import router as auth_router
 from app.config import APP_TITLE, APP_VERSION, FRONTEND_ORIGINS, MAX_UPLOAD_SIZE_BYTES
-from app.database import DatabaseNotConfigured, create_session
+from app.file_persistence import FileStoreError, ProjectDataCorrupted, repository
 from app.graphics_integration import (
     GraphicsGenerationError,
     InvalidLandIdError,
@@ -30,6 +31,8 @@ from app.layout_json import validate_layout_json
 from app.schemas import (
     BoundaryRequest,
     BoundaryValidationResult,
+    MixedPlotLayoutRequest,
+    AdaptivePlotCustomizationRequest,
     LandClassificationRequest,
     LandGenerationRequest,
     LandGenerationResult,
@@ -37,7 +40,12 @@ from app.schemas import (
     PlanningValidationRequest,
 )
 from app.survey_files import parse_survey_csv
-from app.subdivision import regenerate_land_layout, export_land_layout_json
+from app.subdivision import (
+    regenerate_land_layout,
+    export_land_layout_json,
+    generate_mixed_size_layout,
+    customize_layout_plot,
+)
 from app.planning_rules import available_rule_sets, load_rule_set
 from app.project_persistence import (
     generate_for_project,
@@ -51,7 +59,15 @@ from app.automatic_planning import generate_intelligent_layouts
 
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title=APP_TITLE, version=APP_VERSION)
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    repository.initialize()
+    session_store.initialize()
+    yield
+
+
+app = FastAPI(title=APP_TITLE, version=APP_VERSION, lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(FRONTEND_ORIGINS),
@@ -60,11 +76,12 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.include_router(project_router)
+app.include_router(auth_router)
 
 
 @app.get("/")
 def root() -> dict[str, str]:
-    return {"message": "3D LAND backend is running."}
+    return {"message": "VINYASA backend is running."}
 
 
 @app.get("/health")
@@ -75,16 +92,16 @@ def health() -> dict[str, str]:
 @app.get("/ready")
 def readiness() -> dict[str, str]:
     try:
-        with create_session() as session:
-            session.execute(text("SELECT 1"))
-    except (DatabaseNotConfigured, SQLAlchemyError) as error:
+        repository.initialize()
+        session_store.initialize()
+    except (FileStoreError, ProjectDataCorrupted, OSError) as error:
         logger.warning(
-            "Database readiness check failed (%s).", type(error).__name__
+            "File storage readiness check failed (%s).", type(error).__name__
         )
         raise HTTPException(
-            status_code=503, detail="Project database is unavailable."
+            status_code=503, detail="Local project storage is unavailable."
         ) from error
-    return {"status": "ready", "database": "available"}
+    return {"status": "ready", "storage": "available", "database": "not_required"}
 
 
 def _validate_coordinates(
@@ -341,7 +358,7 @@ async def create_land_from_upload(
     open_space_percentage: float | None = Form(default=None),
     preferred_orientation: Literal["auto", "normal", "rotated"] = Form(default="auto"),
     extrusion_height: float = Form(default=0.5),
-    building_height: float | None = Form(default=None),
+    building_height: float | None = Form(default=4.0),
     requested_plot_count: int | None = Form(default=None, ge=1),
     minimum_plot_count: int | None = Form(default=None, ge=1),
     maximum_plot_count: int | None = Form(default=None, ge=1),
@@ -594,6 +611,106 @@ def recommend_land_layout(
             )
         save_recommendation_preview(request.project_id, user, response)
     return response
+
+
+@app.post("/api/v1/layouts/mixed")
+def generate_mixed_layout_endpoint(
+    request: MixedPlotLayoutRequest,
+) -> dict:
+    boundary_result = _validate_coordinates(request.coordinates)
+    land_id = normalize_land_id(request.land_id)
+    try:
+        layout = generate_mixed_size_layout(
+            [(float(x), float(y)) for x, y in boundary_result.local_coordinates],
+            [category.model_dump() for category in request.categories],
+            road_width=request.road_width,
+            setback_distance=request.setback_distance,
+            open_space_percentage=request.open_space_percentage,
+            preferred_orientation=request.preferred_orientation,
+            land_id=land_id,
+            building_height=request.building_height,
+        )
+        document = json.loads(
+            export_land_layout_json(
+                [(float(x), float(y)) for x, y in boundary_result.local_coordinates],
+                layout,
+                land_id=land_id,
+            )
+        )
+        model_path = generate_land_artifacts(
+            boundary_result.model_dump(),
+            land_id,
+            "Mixed Plot Layout",
+            layout_payload=document,
+            extrusion_height=0.5,
+            building_height=request.building_height,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except (GraphicsGenerationError, LandIdConflictError, RuntimeError) as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return {
+        "area": boundary_result.area,
+        "perimeter": boundary_result.perimeter,
+        "local_coordinates": boundary_result.local_coordinates,
+        "land_id": land_id,
+        "name": "Mixed Plot Layout",
+        "model_download_url": f"/api/v1/lands/{land_id}/model",
+        "classification": classify_land(boundary_result.local_coordinates),
+        "layout": document,
+        "project_id": str(request.project_id) if request.project_id else None,
+    }
+
+
+@app.post("/api/v1/layouts/adaptive/customize")
+def customize_layout_endpoint(
+    request: AdaptivePlotCustomizationRequest,
+) -> dict:
+    validate_layout_json(request.layout)
+    land_boundary = [
+        [float(x), float(y)] for x, y in request.land_boundary
+    ]
+    base_land_id = normalize_land_id(request.layout.get("land_id"))
+    land_id = normalize_land_id(
+        f"{base_land_id}-adaptive-{uuid4().hex[:8]}"
+    )
+    try:
+        document = customize_layout_plot(
+            [(float(x), float(y)) for x, y in request.land_boundary],
+            request.layout,
+            request.plot_id,
+            request.width,
+            request.length,
+            request.locked,
+        )
+        boundary_result = {
+            "coordinate_system": "local_meters",
+            "units": "meters",
+            "local_coordinates": land_boundary,
+        }
+        model_path = generate_land_artifacts(
+            boundary_result,
+            land_id,
+            "Adaptive Customized Layout",
+            layout_payload=document,
+            extrusion_height=document.get("extrusion_height", 0.5),
+            building_height=document.get("building_height"),
+        )
+    except (ValueError, RuntimeError) as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except (GraphicsGenerationError, LandIdConflictError) as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return {
+        "area": float(document["land_area"]),
+        "perimeter": float(document["perimeter"]),
+        "local_coordinates": land_boundary,
+        "land_id": land_id,
+        "name": "Adaptive Customized Layout",
+        "model_download_url": f"/api/v1/lands/{land_id}/model",
+        "classification": classify_land(land_boundary),
+        "layout": document,
+        "project_id": str(request.project_id) if request.project_id else None,
+    }
 
 
 @app.post("/api/v1/planning/validate-layout")

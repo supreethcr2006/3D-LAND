@@ -13,7 +13,9 @@ import '../../widgets/planning_rule_set_picker.dart';
 import '../results/land_results_screen.dart';
 
 class MapSelectionScreen extends StatefulWidget {
-  const MapSelectionScreen({super.key});
+  const MapSelectionScreen({super.key, this.initialProjectName});
+
+  final String? initialProjectName;
 
   @override
   State<MapSelectionScreen> createState() => _MapSelectionScreenState();
@@ -24,6 +26,8 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
   final TextEditingController _searchController = TextEditingController();
 
   final List<LatLng> _boundaryPoints = [];
+  final List<List<LatLng>> _undoStack = [];
+  final List<List<LatLng>> _redoStack = [];
 
   LatLng _currentCenter = const LatLng(12.9716, 77.5946);
   double _currentZoom = 15;
@@ -32,9 +36,12 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
   bool _isGenerating = false;
   bool _mapReady = false;
   bool _isSatellite = false;
+  bool _isBoundaryClosed = true;
+  bool _isFullScreen = false;
+  double _mapSplit = .62;
 
-  static const Color green = Color(0xFF20B486);
-  static const Color surface = Color(0xFF182421);
+  static const Color green = VinyasaColors.glacialSteel;
+  Color get surface => context.vinyasaPalette.surface;
 
   @override
   void dispose() {
@@ -44,6 +51,7 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
 
   // ADD A NEW BOUNDARY POINT
   void _addBoundaryPoint(LatLng point) {
+    _rememberBoundary();
     setState(() {
       _boundaryPoints.add(point);
     });
@@ -55,6 +63,7 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
   void _moveBoundaryPoint(int index, LatLng newPoint) {
     if (index < 0 || index >= _boundaryPoints.length) return;
 
+    _rememberBoundary();
     setState(() {
       _boundaryPoints[index] = newPoint;
     });
@@ -62,20 +71,57 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
     debugPrint('POINT ${index + 1} MOVED TO: $newPoint');
   }
 
-  // UNDO LAST POINT
-  void _undoPoint() {
-    if (_boundaryPoints.isEmpty) return;
+  void _rememberBoundary() {
+    _undoStack.add(List<LatLng>.from(_boundaryPoints));
+    _redoStack.clear();
+  }
 
+  void _undoPoint() {
+    if (_undoStack.isEmpty) return;
+    _redoStack.add(List<LatLng>.from(_boundaryPoints));
     setState(() {
-      _boundaryPoints.removeLast();
+      _boundaryPoints
+        ..clear()
+        ..addAll(_undoStack.removeLast());
     });
   }
 
-  // CLEAR ALL POINTS
+  void _redoPoint() {
+    if (_redoStack.isEmpty) return;
+    _undoStack.add(List<LatLng>.from(_boundaryPoints));
+    setState(() {
+      _boundaryPoints
+        ..clear()
+        ..addAll(_redoStack.removeLast());
+    });
+  }
+
   void _clearBoundary() {
+    if (_boundaryPoints.isEmpty) return;
+    _rememberBoundary();
     setState(() {
       _boundaryPoints.clear();
     });
+  }
+
+  void _deleteLastPoint() {
+    if (_boundaryPoints.isEmpty) return;
+    _rememberBoundary();
+    setState(() => _boundaryPoints.removeLast());
+  }
+
+  void _fitBoundary() {
+    if (!_mapReady || _boundaryPoints.isEmpty) return;
+    if (_boundaryPoints.length == 1) {
+      _mapController.move(_boundaryPoints.single, 17);
+      return;
+    }
+    _mapController.fitCamera(
+      CameraFit.bounds(
+        bounds: LatLngBounds.fromPoints(_boundaryPoints),
+        padding: const EdgeInsets.all(56),
+      ),
+    );
   }
 
   // CHANGE MAP STYLE
@@ -136,7 +182,9 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
       setState(() {
         _currentCenter = location;
         _currentZoom = 17;
+        if (_boundaryPoints.isNotEmpty) _rememberBoundary();
         _boundaryPoints.clear();
+        _redoStack.clear();
       });
 
       if (_mapReady) {
@@ -248,12 +296,13 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
     final requirements = await showDialog<LandPlanningRequirements>(
       context: context,
       builder: (dialogContext) {
+        final palette = dialogContext.vinyasaPalette;
         return StatefulBuilder(
           builder: (context, setDialogState) => AlertDialog(
-            backgroundColor: surface,
-            title: const Text(
+            backgroundColor: palette.surface,
+            title: Text(
               'Generate land subdivision',
-              style: TextStyle(color: Colors.white),
+              style: TextStyle(color: palette.foreground),
             ),
             content: SingleChildScrollView(
               child: Column(
@@ -340,9 +389,12 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
                       ),
                     ),
                   const SizedBox(height: 12),
-                  const Text(
+                  Text(
                     'Area and perimeter shown above are map estimates. Rule sets without verified source documents are not enforced as legal requirements.',
-                    style: TextStyle(color: Colors.white60, fontSize: 11),
+                    style: TextStyle(
+                      color: palette.secondaryText,
+                      fontSize: 11,
+                    ),
                   ),
                 ],
               ),
@@ -432,7 +484,7 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
     try {
       final result = await LandApiService.instance.createLand(
         coordinates: coordinates,
-        name: 'Map Selection Land',
+        name: widget.initialProjectName ?? 'Map Selection Land',
         requirements: requirements,
       );
       if (!mounted) return;
@@ -482,7 +534,12 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
   }
 
   // MAP CONTROL BUTTON
-  Widget _mapButton({required IconData icon, required VoidCallback onPressed}) {
+  Widget _mapButton({
+    required IconData icon,
+    required VoidCallback onPressed,
+    String? tooltip,
+  }) {
+    final palette = context.vinyasaPalette;
     return Padding(
       padding: const EdgeInsets.only(bottom: 9),
       child: Material(
@@ -491,7 +548,8 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
         elevation: 3,
         child: IconButton(
           onPressed: onPressed,
-          icon: Icon(icon, color: Colors.white),
+          icon: Icon(icon, color: palette.foreground),
+          tooltip: tooltip,
         ),
       ),
     );
@@ -533,24 +591,35 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
     required bool selected,
     required VoidCallback onTap,
   }) {
+    final palette = context.vinyasaPalette;
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(9),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
         decoration: BoxDecoration(
-          color: selected ? green : Colors.transparent,
+          color: selected
+              ? Theme.of(context).colorScheme.primary
+              : Colors.transparent,
           borderRadius: BorderRadius.circular(9),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 15, color: Colors.white),
+            Icon(
+              icon,
+              size: 15,
+              color: selected
+                  ? Theme.of(context).colorScheme.onPrimary
+                  : palette.foreground,
+            ),
             const SizedBox(width: 5),
             Text(
               label,
-              style: const TextStyle(
-                color: Colors.white,
+              style: TextStyle(
+                color: selected
+                    ? Theme.of(context).colorScheme.onPrimary
+                    : palette.foreground,
                 fontSize: 11,
                 fontWeight: FontWeight.w600,
               ),
@@ -563,15 +632,16 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
 
   // INFORMATION ROW
   Widget _infoRow(String label, String value) {
+    final palette = context.vinyasaPalette;
     return Row(
       children: [
         Expanded(
-          child: Text(label, style: const TextStyle(color: Colors.white60)),
+          child: Text(label, style: TextStyle(color: palette.secondaryText)),
         ),
         Text(
           value,
-          style: const TextStyle(
-            color: Colors.white,
+          style: TextStyle(
+            color: palette.foreground,
             fontWeight: FontWeight.bold,
           ),
         ),
@@ -592,7 +662,9 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
           return AnimatedContainer(
             duration: const Duration(milliseconds: 120),
             decoration: BoxDecoration(
-              color: isDragging ? const Color(0xFF087F61) : green,
+              color: isDragging
+                  ? VinyasaColors.obsidian
+                  : VinyasaColors.blackTitanium,
               shape: BoxShape.circle,
               border: Border.all(
                 color: Colors.white,
@@ -622,93 +694,112 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final palette = context.vinyasaPalette;
     final area = _calculateArea();
     final perimeter = _calculatePerimeter();
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text(
-          'Map Selection',
-          style: TextStyle(fontWeight: FontWeight.bold),
-        ),
-      ),
+      key: const ValueKey('vinyasa-map-workspace'),
+      appBar: _isFullScreen
+          ? null
+          : AppBar(
+              title: const Text(
+                'Map Selection',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+              actions: [
+                IconButton(
+                  tooltip: 'Full screen map',
+                  onPressed: () => setState(() => _isFullScreen = true),
+                  icon: const Icon(Icons.fullscreen_rounded),
+                ),
+              ],
+            ),
       body: SafeArea(
         child: Column(
           children: [
             // SEARCH HEADER
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Select Your Land',
-                    style: TextStyle(
-                      color: AppTheme.textColor,
-                      fontSize: 23,
-                      fontWeight: FontWeight.bold,
+            if (!_isFullScreen)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Select Your Land',
+                      style: TextStyle(
+                        color: palette.foreground,
+                        fontSize: 23,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 6),
-                  const Text(
-                    'Search for your land and mark its boundary.',
-                    style: TextStyle(
-                      color: AppTheme.secondaryColor,
-                      fontSize: 12,
+                    const SizedBox(height: 6),
+                    Text(
+                      'Search for your land and mark its boundary.',
+                      style: TextStyle(
+                        color: palette.secondaryText,
+                        fontSize: 12,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 13),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _searchController,
-                          style: const TextStyle(color: Colors.white),
-                          textInputAction: TextInputAction.search,
-                          onSubmitted: (_) => _searchLocation(),
-                          decoration: InputDecoration(
-                            hintText: 'Search area or landmark...',
-                            prefixIcon: const Icon(Icons.search),
-                            filled: true,
-                            fillColor: surface,
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(13),
-                              borderSide: BorderSide.none,
+                    const SizedBox(height: 13),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _searchController,
+                            style: TextStyle(color: palette.foreground),
+                            textInputAction: TextInputAction.search,
+                            onSubmitted: (_) => _searchLocation(),
+                            decoration: InputDecoration(
+                              hintText: 'Search area or landmark...',
+                              prefixIcon: const Icon(Icons.search),
+                              filled: true,
+                              fillColor: palette.surface,
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(13),
+                                borderSide: BorderSide.none,
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 9),
-                      SizedBox(
-                        height: 52,
-                        width: 52,
-                        child: ElevatedButton(
-                          onPressed: _isSearching ? null : _searchLocation,
-                          style: ElevatedButton.styleFrom(
-                            padding: EdgeInsets.zero,
-                            backgroundColor: green,
-                            foregroundColor: Colors.white,
+                        const SizedBox(width: 9),
+                        SizedBox(
+                          height: 52,
+                          width: 52,
+                          child: ElevatedButton(
+                            onPressed: _isSearching ? null : _searchLocation,
+                            style: ElevatedButton.styleFrom(
+                              padding: EdgeInsets.zero,
+                              backgroundColor: Theme.of(context)
+                                  .colorScheme
+                                  .primary,
+                              foregroundColor: Theme.of(context)
+                                  .colorScheme
+                                  .onPrimary,
+                            ),
+                            child: _isSearching
+                                ? SizedBox(
+                                    height: 20,
+                                    width: 20,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .onPrimary,
+                                    ),
+                                  )
+                                : const Icon(Icons.search),
                           ),
-                          child: _isSearching
-                              ? const SizedBox(
-                                  height: 20,
-                                  width: 20,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: Colors.white,
-                                  ),
-                                )
-                              : const Icon(Icons.search),
                         ),
-                      ),
-                    ],
-                  ),
-                ],
+                      ],
+                    ),
+                  ],
+                ),
               ),
-            ),
 
             // MAP
             Expanded(
+              flex: _isFullScreen ? 100 : (_mapSplit * 100).round(),
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 14),
                 child: ClipRRect(
@@ -745,13 +836,18 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
                           ),
 
                           // POLYGON
-                          if (_boundaryPoints.length >= 3)
+                          if (_isBoundaryClosed && _boundaryPoints.length >= 3)
                             IgnorePointer(
                               child: PolygonLayer(
                                 polygons: [
                                   Polygon(
-                                    points: _boundaryPoints,
-                                    color: const Color(0x5520B486),
+                                    points: _isBoundaryClosed
+                                        ? [
+                                            ..._boundaryPoints,
+                                            _boundaryPoints.first,
+                                          ]
+                                        : _boundaryPoints,
+                                    color: const Color(0x558BB5C8),
                                     borderColor: green,
                                     borderStrokeWidth: 3,
                                   ),
@@ -765,7 +861,12 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
                               child: PolylineLayer(
                                 polylines: [
                                   Polyline(
-                                    points: _boundaryPoints,
+                                    points: _isBoundaryClosed
+                                        ? [
+                                            ..._boundaryPoints,
+                                            _boundaryPoints.first,
+                                          ]
+                                        : _boundaryPoints,
                                     color: green,
                                     strokeWidth: 3,
                                   ),
@@ -791,11 +892,34 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
                         right: 12,
                         child: Column(
                           children: [
+                            if (_isFullScreen)
+                              _mapButton(
+                                icon: Icons.fullscreen_exit_rounded,
+                                tooltip: 'Exit full screen',
+                                onPressed: () =>
+                                    setState(() => _isFullScreen = false),
+                              ),
                             _mapButton(icon: Icons.add, onPressed: _zoomIn),
                             _mapButton(icon: Icons.remove, onPressed: _zoomOut),
                             _mapButton(
+                              icon: Icons.fit_screen_rounded,
+                              tooltip: 'Fit boundary',
+                              onPressed: _fitBoundary,
+                            ),
+                            _mapButton(
                               icon: Icons.my_location,
                               onPressed: _resetMap,
+                            ),
+                            _mapButton(
+                              icon: _isBoundaryClosed
+                                  ? Icons.polyline_rounded
+                                  : Icons.timeline_rounded,
+                              tooltip: _isBoundaryClosed
+                                  ? 'Open boundary'
+                                  : 'Close boundary',
+                              onPressed: () => setState(
+                                () => _isBoundaryClosed = !_isBoundaryClosed,
+                              ),
                             ),
                           ],
                         ),
@@ -816,8 +940,8 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
                           ),
                           child: Text(
                             'Boundary Points: ${_boundaryPoints.length}',
-                            style: const TextStyle(
-                              color: Colors.white,
+                            style: TextStyle(
+                              color: palette.foreground,
                               fontWeight: FontWeight.bold,
                               fontSize: 12,
                             ),
@@ -830,134 +954,197 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
               ),
             ),
 
-            // BOUNDARY DETAILS
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      const Expanded(
-                        child: Text(
-                          'Boundary Details',
-                          style: TextStyle(
-                            color: AppTheme.textColor,
-                            fontSize: 17,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
+            if (!_isFullScreen) ...[
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onVerticalDragUpdate: (details) {
+                  setState(() {
+                    _mapSplit =
+                        (_mapSplit -
+                                details.delta.dy /
+                                    MediaQuery.sizeOf(context).height)
+                            .clamp(.34, .78);
+                  });
+                },
+                child: SizedBox(
+                  height: 12,
+                  child: Center(
+                    child: Container(
+                      width: 42,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: palette.outline,
+                        borderRadius: BorderRadius.circular(4),
                       ),
-                      Text(
-                        '${_boundaryPoints.length} points',
-                        style: const TextStyle(
-                          color: AppTheme.secondaryColor,
-                          fontSize: 11,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 7),
-                  Text(
-                    _boundaryPoints.length < 3
-                        ? 'Tap the map to add corners. Drag any numbered point to adjust its position.'
-                        : 'Boundary created. Drag numbered points to adjust your land boundary.',
-                    style: const TextStyle(
-                      color: AppTheme.secondaryColor,
-                      fontSize: 12,
-                      height: 1.4,
                     ),
                   ),
-
-                  if (_boundaryPoints.length >= 3) ...[
-                    const SizedBox(height: 11),
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(13),
-                      decoration: BoxDecoration(
-                        color: surface,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Column(
-                        children: [
-                          _infoRow(
-                            'Approximate Area',
-                            '${area.toStringAsFixed(2)} m²',
+                ),
+              ),
+              Expanded(
+                flex: ((1 - _mapSplit) * 100).round(),
+                child: SingleChildScrollView(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                'Boundary Details',
+                                style: TextStyle(
+                                  color: palette.foreground,
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                            Text(
+                              '${_boundaryPoints.length} points',
+                              style: TextStyle(
+                                color: palette.secondaryText,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 7),
+                        Text(
+                          _boundaryPoints.length < 3
+                              ? 'Tap the map to add corners. Drag any numbered point to adjust its position.'
+                              : 'Boundary created. Drag numbered points to adjust your land boundary.',
+                          style: TextStyle(
+                            color: palette.secondaryText,
+                            fontSize: 12,
+                            height: 1.4,
                           ),
-                          const SizedBox(height: 9),
-                          _infoRow(
-                            'Approximate Perimeter',
-                            '${perimeter.toStringAsFixed(2)} m',
+                        ),
+
+                        if (_boundaryPoints.length >= 3) ...[
+                          const SizedBox(height: 11),
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(13),
+                            decoration: BoxDecoration(
+                              color: surface,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Column(
+                              children: [
+                                _infoRow(
+                                  'Approximate Area',
+                                  '${area.toStringAsFixed(2)} m²',
+                                ),
+                                const SizedBox(height: 9),
+                                _infoRow(
+                                  'Approximate Perimeter',
+                                  '${perimeter.toStringAsFixed(2)} m',
+                                ),
+                              ],
+                            ),
                           ),
                         ],
-                      ),
-                    ),
-                  ],
 
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: _boundaryPoints.isEmpty
-                              ? null
-                              : _undoPoint,
-                          icon: const Icon(Icons.undo),
-                          label: const Text('Undo'),
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: _undoStack.isEmpty
+                                    ? null
+                                    : _undoPoint,
+                                icon: const Icon(Icons.undo),
+                                label: const Text('Undo'),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: _redoStack.isEmpty
+                                    ? null
+                                    : _redoPoint,
+                                icon: const Icon(Icons.redo_rounded),
+                                label: const Text('Redo'),
+                              ),
+                            ),
+                          ],
                         ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: _boundaryPoints.isEmpty
-                              ? null
-                              : _clearBoundary,
-                          icon: const Icon(Icons.delete_outline),
-                          label: const Text('Clear'),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: _boundaryPoints.isEmpty
+                                    ? null
+                                    : _deleteLastPoint,
+                                icon: const Icon(Icons.remove_circle_outline),
+                                label: const Text('Delete point'),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: _boundaryPoints.isEmpty
+                                    ? null
+                                    : _clearBoundary,
+                                icon: const Icon(Icons.delete_outline),
+                                label: const Text('Clear all'),
+                              ),
+                            ),
+                          ],
                         ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 9),
-                  SizedBox(
-                    width: double.infinity,
-                    height: 50,
-                    child: ElevatedButton.icon(
-                      onPressed: _isGenerating ? null : _confirmSelection,
-                      icon: _isGenerating
-                          ? const SizedBox.square(
-                              dimension: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.view_in_ar),
-                      label: Text(
-                        _isGenerating ? 'Generating...' : 'Generate Layout',
-                        style: TextStyle(fontWeight: FontWeight.bold),
-                      ),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: green,
-                        foregroundColor: Colors.white,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
+                        const SizedBox(height: 9),
+                        SizedBox(
+                          width: double.infinity,
+                          height: 50,
+                          child: ElevatedButton.icon(
+                            onPressed: _isGenerating ? null : _confirmSelection,
+                            icon: _isGenerating
+                                ? const SizedBox.square(
+                                    dimension: 18,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.view_in_ar),
+                            label: Text(
+                              _isGenerating
+                                  ? 'Generating...'
+                                  : 'Generate Layout',
+                              style: TextStyle(fontWeight: FontWeight.bold),
+                            ),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: Theme.of(context)
+                                  .colorScheme
+                                  .primary,
+                              foregroundColor: Theme.of(context)
+                                  .colorScheme
+                                  .onPrimary,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                            ),
+                          ),
                         ),
-                      ),
+                        const SizedBox(height: 4),
+                        Center(
+                          child: Text(
+                            _isSatellite
+                                ? 'Imagery: Esri, Maxar and contributors'
+                                : '© OpenStreetMap contributors',
+                            style: TextStyle(
+                              color: palette.secondaryText,
+                              fontSize: 10,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                  const SizedBox(height: 4),
-                  Center(
-                    child: Text(
-                      _isSatellite
-                          ? 'Imagery: Esri, Maxar and contributors'
-                          : '© OpenStreetMap contributors',
-                      style: const TextStyle(
-                        color: AppTheme.secondaryColor,
-                        fontSize: 10,
-                      ),
-                    ),
-                  ),
-                ],
+                ),
               ),
-            ),
+            ],
           ],
         ),
       ),

@@ -1,84 +1,57 @@
 import os
-from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlparse
-
-from dotenv import load_dotenv
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
-load_dotenv(REPOSITORY_ROOT / ".env")
 
 
-APP_TITLE = "3D LAND Backend"
-APP_VERSION = "0.1.0"
+def _setting(name: str, default: str) -> str:
+    return os.getenv(name, default)
+
+
+APP_TITLE = "VINYASA Backend"
+APP_VERSION = "1.0.0"
+DATA_DIR = Path(_setting("APP_DATA_DIR", str(REPOSITORY_ROOT / "data"))).expanduser().resolve()
 FRONTEND_ORIGINS = tuple(
     origin.strip()
-    for origin in os.getenv("FRONTEND_ORIGINS", "http://localhost:5173").split(",")
+    for origin in _setting(
+        "FRONTEND_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173,"
+        "http://localhost:5174,http://127.0.0.1:5174,"
+        "http://localhost:5175,http://127.0.0.1:5175",
+    ).split(",")
     if origin.strip()
 )
-if "*" in FRONTEND_ORIGINS:
-    raise ValueError("FRONTEND_ORIGINS must list explicit origins, not a wildcard.")
+if not FRONTEND_ORIGINS or "*" in FRONTEND_ORIGINS:
+    raise ValueError("FRONTEND_ORIGINS must list explicit web origins.")
 
-MAX_UPLOAD_SIZE_BYTES = int(os.getenv("MAX_UPLOAD_SIZE_BYTES", str(10 * 1024 * 1024)))
+MAX_UPLOAD_SIZE_BYTES = int(_setting("MAX_UPLOAD_SIZE_BYTES", str(10 * 1024 * 1024)))
+MAX_ASSET_SIZE_BYTES = int(_setting("MAX_ASSET_SIZE_BYTES", str(50 * 1024 * 1024)))
+SESSION_ACCESS_TTL_SECONDS = int(
+    _setting("SESSION_ACCESS_TTL_SECONDS", str(15 * 60))
+)
+SESSION_REFRESH_TTL_SECONDS = int(
+    _setting("SESSION_REFRESH_TTL_SECONDS", str(30 * 24 * 60 * 60))
+)
+GUEST_SESSION_CREATE_LIMIT = int(_setting("GUEST_SESSION_CREATE_LIMIT", "10"))
+GUEST_SESSION_CREATE_WINDOW_SECONDS = int(
+    _setting("GUEST_SESSION_CREATE_WINDOW_SECONDS", "60")
+)
 
-if MAX_UPLOAD_SIZE_BYTES <= 0:
-    raise ValueError("MAX_UPLOAD_SIZE_BYTES must be a positive integer.")
+if min(
+    MAX_UPLOAD_SIZE_BYTES,
+    MAX_ASSET_SIZE_BYTES,
+    SESSION_ACCESS_TTL_SECONDS,
+    SESSION_REFRESH_TTL_SECONDS,
+    GUEST_SESSION_CREATE_LIMIT,
+    GUEST_SESSION_CREATE_WINDOW_SECONDS,
+) <= 0:
+    raise ValueError("Upload, asset, session and rate-limit settings must be positive.")
 
-
-@dataclass(frozen=True)
-class PersistenceSettings:
-    database_url: str
-    supabase_url: str
-    supabase_publishable_key: str
-    supabase_service_role_key: str
-    supabase_jwt_secret: str
-    supabase_jwt_issuer: str
-    supabase_jwt_audience: str
-    supabase_storage_bucket: str
-    max_storage_file_size_bytes: int
-
-    @property
-    def has_storage_credentials(self) -> bool:
-        return bool(self.supabase_url and self.supabase_service_role_key)
-
-
-def get_persistence_settings() -> PersistenceSettings:
-    supabase_url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
-    issuer = os.getenv("SUPABASE_JWT_ISSUER", "").strip().rstrip("/")
-    if not issuer and supabase_url:
-        issuer = f"{supabase_url}/auth/v1"
-    maximum_file_size = int(
-        os.getenv("MAX_STORAGE_FILE_SIZE_BYTES", str(100 * 1024 * 1024))
-    )
-    if maximum_file_size <= 0:
-        raise ValueError("MAX_STORAGE_FILE_SIZE_BYTES must be positive.")
-    if supabase_url:
-        parsed_url = urlparse(supabase_url)
-        if parsed_url.scheme not in {"https", "http"} or not parsed_url.netloc:
-            raise ValueError("SUPABASE_URL must be an absolute HTTP(S) URL.")
-        if parsed_url.scheme == "http" and parsed_url.hostname not in {
-            "localhost",
-            "127.0.0.1",
-            "::1",
-        }:
-            raise ValueError("SUPABASE_URL must use HTTPS outside local development.")
-    return PersistenceSettings(
-        database_url=os.getenv("DATABASE_URL", "").strip(),
-        supabase_url=supabase_url,
-        supabase_publishable_key=os.getenv(
-            "SUPABASE_PUBLISHABLE_KEY", ""
-        ).strip(),
-        supabase_service_role_key=os.getenv(
-            "SUPABASE_SERVICE_ROLE_KEY", ""
-        ).strip(),
-        supabase_jwt_secret=os.getenv("SUPABASE_JWT_SECRET", "").strip(),
-        supabase_jwt_issuer=issuer,
-        supabase_jwt_audience=os.getenv(
-            "SUPABASE_JWT_AUDIENCE", "authenticated"
-        ).strip(),
-        supabase_storage_bucket=os.getenv(
-            "SUPABASE_STORAGE_BUCKET", "3D LAND"
-        ).strip(),
-        max_storage_file_size_bytes=maximum_file_size,
-    )
+_public_build = (REPOSITORY_ROOT / "frontend" / "build" / "web").resolve()
+try:
+    DATA_DIR.relative_to(_public_build)
+except ValueError:
+    pass
+else:
+    raise ValueError("APP_DATA_DIR must not be inside the public Flutter web build.")

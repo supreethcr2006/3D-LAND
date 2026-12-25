@@ -59,13 +59,14 @@ class _PlanningRuleSetPickerState extends State<PlanningRuleSetPicker> {
   Widget build(BuildContext context) => FutureBuilder<List<String>>(
     future: _ruleSets,
     builder: (context, snapshot) {
+      final palette = context.vinyasaPalette;
       if (snapshot.hasError) {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
               'Could not load planning rule sets: ${snapshot.error}',
-              style: const TextStyle(color: AppTheme.errorColor, fontSize: 12),
+              style: TextStyle(color: palette.error, fontSize: 12),
             ),
             TextButton.icon(
               onPressed: widget.enabled ? _retry : null,
@@ -128,11 +129,11 @@ class _PlanningRuleSetPickerState extends State<PlanningRuleSetPicker> {
                   },
           ),
           if (selectionWasUnavailable)
-            const Padding(
-              padding: EdgeInsets.only(top: 6),
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
               child: Text(
                 'The previous rule set is unavailable; using the backend-listed default.',
-                style: TextStyle(color: AppTheme.errorColor, fontSize: 12),
+                style: TextStyle(color: palette.error, fontSize: 12),
               ),
             )
           else if (_ruleDetails != null)
@@ -147,10 +148,7 @@ class _PlanningRuleSetPickerState extends State<PlanningRuleSetPicker> {
                       children: [
                         Text(
                           'Could not load rule-set details: ${detailsSnapshot.error}',
-                          style: const TextStyle(
-                            color: AppTheme.errorColor,
-                            fontSize: 12,
-                          ),
+                          style: TextStyle(color: palette.error, fontSize: 12),
                         ),
                         TextButton(
                           onPressed: widget.enabled
@@ -180,8 +178,8 @@ class _PlanningRuleSetPickerState extends State<PlanningRuleSetPicker> {
                       if (status is String) 'Status: $status',
                       if (note is String) note,
                     ].join(' · '),
-                    style: const TextStyle(
-                      color: AppTheme.secondaryColor,
+                    style: TextStyle(
+                      color: palette.secondaryText,
                       fontSize: 11,
                     ),
                   ),

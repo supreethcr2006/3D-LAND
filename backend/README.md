@@ -150,8 +150,8 @@ files:
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/` | Identifies the backend. |
-| `GET` | `/health` | Liveness check; does not verify database connectivity. |
-| `GET` | `/ready` | Executes a query using the configured database; returns `503` if unavailable or unconfigured. |
+| `GET` | `/health` | Liveness check. |
+| `GET` | `/ready` | Checks that private local session and project storage is writable. |
 | `POST` | `/api/v1/boundaries/validate` | Validates and measures a coordinate-array boundary. |
 | `POST` | `/api/v1/boundaries/upload` | Parses and validates a survey CSV. |
 | `POST` | `/api/v1/lands/classify` | Classifies land geometry and returns measured shape features. |
@@ -272,121 +272,41 @@ python -m pytest -q
 Use the project's existing Python environment with the backend development
 dependencies installed before running the tests.
 
-## Supabase persistence and guest projects
+## Local guest sessions and project files
 
-The project persistence API uses PostgreSQL, Supabase Auth JWT verification,
-owner-scoped database access, and a private Supabase Storage bucket. It does not
-silently fall back to SQLite when the project database is missing. SQLite
-support remains useful for local persistence tests; the PostGIS migration and
-cloud RLS behavior require Supabase PostgreSQL.
+The current application does not use Supabase, PostgreSQL, SQLAlchemy,
+Alembic, or cloud Storage at runtime. Historical migration files are retained
+for reference only and are not part of startup or test requirements.
 
-### Configure Supabase
+The backend creates anonymous local guest identities at
+`POST /api/v1/auth/guest`. It signs short-lived access tokens and rotating
+refresh tokens with a key stored in the private data directory. The Flutter
+app stores the session in its credential store and sends the access token as a
+Bearer token. Project manifests, boundary/analysis/planning JSON, layout
+revisions, survey CSVs, and GLB assets are persisted under
+`APP_DATA_DIR/projects/<owner-id>/<project-id>/`. Authorization is checked on
+every project and asset route; another guest receives `404` for resources it
+does not own.
 
-Create or select the `Vinyasa` Supabase project. Choose Mumbai if it is
-available in the project's region selector. Enable anonymous sign-ins under
-Authentication → Sign In / Providers, enable PostGIS under Database →
-Extensions, and use the existing private Storage bucket `3D LAND` with
-public access disabled.
+The default data directory is `<repository-root>/data`, ignored by Git. Keep
+it on a user-private local disk, do not place it inside `frontend/build/web`,
+and back it up separately if project recovery matters. Clearing it deletes
+local projects and invalidates guest sessions. Local guest identities are not
+cloud accounts and do not synchronize across machines.
 
-Copy the repository-root `.env.example` to `.env` and replace its placeholders.
-The root `.env` is ignored by Git. Obtain the project URL and publishable key
-(or legacy `anon` key) from Project Settings → API / API Keys. The Flutter app
-uses only those public values. The current backend Storage REST client requires
-the legacy `service_role` JWT key as `SUPABASE_SERVICE_ROLE_KEY`; keep it
-backend-only and do not substitute a `sb_secret_...` key without first
-updating and testing the Storage client.
-
-In the Supabase Connect dialog, use the PostgreSQL **Session pooler** connection
-on port 5432, not transaction mode. Set `DATABASE_URL` to that URI using the
-`postgresql+psycopg://` scheme and `sslmode=require`; URL-encode special
-characters in the database password. The backend uses `pool_pre_ping`, up to
-five pooled plus five overflow connections, and ten-second connection and pool
-wait timeouts. Set `SUPABASE_URL`,
-`SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, and
-`SUPABASE_STORAGE_BUCKET=3D LAND`. The Storage client URL-encodes bucket names
-containing spaces. `SUPABASE_JWT_ISSUER` defaults to
-`<SUPABASE_URL>/auth/v1`, and `SUPABASE_JWT_AUDIENCE` defaults to
-`authenticated`. Set `SUPABASE_JWT_SECRET` only for projects still using
-legacy HS256 access tokens; asymmetric JWTs are verified against Supabase
-JWKS. Never print `.env`, connection strings, or keys in logs or commit them.
-
-Start the backend from `backend` so Uvicorn loads the repository-root file:
-
-```powershell
-Set-Location .\backend
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --env-file ..\.env
-```
-
-For Flutter, pass only the public Supabase configuration at build/run time:
+The backend does not load or inspect legacy database/Supabase credentials from
+the repository `.env`. Flutter needs only the backend URL:
 
 ```powershell
 Set-Location .\frontend
-flutter run `
-  --dart-define="LAND_SUPABASE_URL=https://YOUR_PROJECT_REF.supabase.co" `
-  --dart-define="LAND_SUPABASE_PUBLISHABLE_KEY=YOUR_PUBLISHABLE_KEY" `
-  --dart-define="LAND_API_BASE_URL=YOUR_REACHABLE_BACKEND_URL"
+flutter build web --release `
+  --dart-define=LAND_API_BASE_URL=http://127.0.0.1:8000
 ```
 
-Use the emulator's reachable backend address or a physical-device-accessible
-HTTPS host for `LAND_API_BASE_URL`; do not use `localhost` for a physical phone.
-Never pass `SUPABASE_SERVICE_ROLE_KEY` to Flutter.
+Configure `FRONTEND_ORIGINS` to the exact browser origin when using a
+non-default port. Defaults include localhost ports 5173–5175.
 
-### Migrations and ownership
-
-Migration `0001_persistent_projects` creates project, boundary, analysis,
-planning-preference, layout-version, recommendation, validation, and artifact
-tables. Geographic boundaries use EPSG:4326; local geometries are metre-based
-with SRID 0. PostGIS GiST indexes are created for both polygon columns. The
-migration enables RLS and adds owner policies for profiles, projects, layouts,
-and their related records. Authenticated clients can read only their own rows;
-database writes additionally require a transaction-local backend marker set
-after the FastAPI layer verifies the token and owner. Related layout records
-must refer to layouts in the same project, and Storage asset paths are
-restricted to the matching owner/project namespace and supported file types.
-
-Before any live migration, inspect the configured project/database identity,
-existing tables, and current Alembic revision. Generate SQL for review first:
-
-```powershell
-Set-Location .\backend
-.\.venv\Scripts\python.exe -m alembic -c alembic.ini current
-.\.venv\Scripts\python.exe -m alembic -c alembic.ini upgrade head --sql
-```
-
-Only after confirming the target and approving the live schema change, apply:
-
-```powershell
-.\.venv\Scripts\python.exe -m alembic -c alembic.ini upgrade head
-```
-
-Do not run `downgrade` against a live database without explicit approval; it
-drops the persistence tables. Backend project routes verify the bearer JWT and
-owner ID independently, then set the PostgreSQL transaction to the
-`authenticated` role with that user's JWT claims so database RLS also applies.
-The configured database role may otherwise bypass RLS; live verification must
-confirm the role switch and policies using two distinct guest identities.
-
-### Guest sessions and private files
-
-When public Supabase values are configured in Flutter, the app establishes an
-anonymous Auth session, stores its access/refresh tokens using secure storage,
-and restores or refreshes the session before project API calls. Projects are
-owned by the authenticated guest and are listed/retrieved through
-owner-checked backend endpoints. Clearing app data or uninstalling the app
-removes the locally held refresh token; without another recovery mechanism,
-that guest's projects cannot be recovered by the user.
-
-Layout JSON and planning records are persisted in PostgreSQL. Survey CSV files
-and generated GLB models are stored in the private `3D LAND` bucket under
-`<owner-id>/<project-id>/...` object paths. Downloads are proxied through
-owner-checked backend routes; the application does not issue public or signed
-Storage URLs. The backend Storage service-role credential bypasses Storage
-RLS, so project ownership checks must remain enforced by the backend. Project
-deletion removes stored objects before deleting database records and returns
-an error if cleanup cannot be completed. Thumbnails are not currently
-implemented.
-
-### Persistence and live integration tests
+### Persistence and integration tests
 
 Run local persistence/API tests and the Flutter tests with:
 
@@ -398,9 +318,6 @@ flutter analyze
 ```
 
 The Flutter live-backend integration test is opt-in. Set
-`LAND_API_INTEGRATION_URL` to a running test backend before `flutter test` to
-execute it. Mocked tests, SQLite tests, and offline Alembic SQL generation do
-not verify cloud connectivity, PostGIS, RLS, private Storage, or persistence
-across a backend restart. Perform those checks only after configuring `.env`
-and confirming the live database target; use temporary test projects and
-separate guest identities, and do not reset or delete existing data.
+`LAND_API_INTEGRATION_URL` to a running backend to execute it. Persistence
+tests use temporary directories and do not access the default user data
+directory.

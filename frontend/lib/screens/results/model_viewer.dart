@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -45,6 +46,12 @@ class _LandModelViewerState extends State<LandModelViewer> {
   @override
   void didUpdateWidget(covariant LandModelViewer oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.modelDownloadUrl != oldWidget.modelDownloadUrl ||
+        widget.boundary != oldWidget.boundary) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _retry();
+      });
+    }
     if (widget.selectedPlotBoundary != oldWidget.selectedPlotBoundary) {
       _updatePlotHighlight();
     }
@@ -72,26 +79,61 @@ class _LandModelViewerState extends State<LandModelViewer> {
         throw const FormatException('The GLB model could not be decoded.');
       }
 
-      final bounds = _boundaryBounds();
-      final centerX = (bounds[0] + bounds[2]) / 2;
-      final centerY = (bounds[1] + bounds[3]) / 2;
-      final modelSize = (bounds[2] - bounds[0])
+      final modelBounds = three.BoundingBox().setFromObject(gltf.scene, true);
+      final modelCenter = modelBounds.getCenter(three.Vector3());
+      final modelSize = modelBounds.max.x - modelBounds.min.x;
+      final modelDepth = modelBounds.max.z - modelBounds.min.z;
+      final modelHeight = modelBounds.max.y - modelBounds.min.y;
+      final fallbackBounds = _boundaryBounds();
+      final boundsAreEmpty = modelBounds.isEmpty();
+      final longestDimension = [
+        modelSize,
+        modelDepth,
+        modelHeight,
+      ].reduce((a, b) => a > b ? a : b);
+      final fallbackDimension = (fallbackBounds[2] - fallbackBounds[0])
           .abs()
-          .clamp((bounds[3] - bounds[1]).abs(), double.infinity)
+          .clamp((fallbackBounds[3] - fallbackBounds[1]).abs(), double.infinity)
           .toDouble();
-      final distance = (modelSize * 1.8).clamp(10.0, 100000.0).toDouble();
-      final target = localMetresToGltfCoordinates(centerX, centerY, 0);
+      final size = longestDimension.isFinite && longestDimension > 0
+          ? longestDimension
+          : fallbackDimension;
+      final target = boundsAreEmpty
+          ? localMetresToGltfCoordinates(
+              (fallbackBounds[0] + fallbackBounds[2]) / 2,
+              (fallbackBounds[1] + fallbackBounds[3]) / 2,
+              0,
+            )
+          : [modelCenter.x, modelCenter.y, modelCenter.z];
+      final aspectRatio = _threeJs.height > 0
+          ? _threeJs.width / _threeJs.height
+          : 1.0;
+      final distance = modelCameraFitDistance(
+        width: boundsAreEmpty
+            ? fallbackBounds[2] - fallbackBounds[0]
+            : modelSize,
+        height: boundsAreEmpty ? 0 : modelHeight,
+        depth: boundsAreEmpty
+            ? fallbackBounds[3] - fallbackBounds[1]
+            : modelDepth,
+        aspectRatio: aspectRatio,
+      );
+      const cameraDirection = [
+        0.5773502691896258,
+        0.5773502691896258,
+        -0.5773502691896258,
+      ];
       final camera = three.PerspectiveCamera(
         45,
-        _threeJs.width / _threeJs.height,
-        0.1,
-        distance * 100,
+        aspectRatio,
+        (distance * 0.001).clamp(0.01, 1.0).toDouble(),
+        (distance * 100).clamp(distance * 10, 1000000.0).toDouble(),
       );
       camera.up.setValues(0, 1, 0);
       camera.position.setValues(
-        target[0] + distance,
-        target[1] + distance,
-        target[2] - distance,
+        target[0] + cameraDirection[0] * distance,
+        target[1] + cameraDirection[1] * distance,
+        target[2] + cameraDirection[2] * distance,
       );
       camera.lookAt(three.Vector3(target[0], target[1], target[2]));
 
@@ -112,8 +154,10 @@ class _LandModelViewerState extends State<LandModelViewer> {
       _updatePlotHighlight();
       _controls = three.OrbitControls(camera, _threeJs.globalKey)
         ..target.setValues(target[0], target[1], target[2])
-        ..minDistance = modelSize * 1.2
-        ..maxDistance = modelSize * 12
+        ..minDistance = (size * 0.15).clamp(0.1, 100.0).toDouble()
+        ..maxDistance = (size * 12).clamp(10.0, 1000000.0).toDouble()
+        ..minPolarAngle = 0.05
+        ..maxPolarAngle = 3.10
         ..enableDamping = true
         ..enablePan = true
         ..enableRotate = true
@@ -158,7 +202,7 @@ class _LandModelViewerState extends State<LandModelViewer> {
         }).toList(),
       );
     final material = three.LineBasicMaterial.fromMap({
-      'color': 0xff20b486,
+      'color': VinyasaColors.glacialSteel.toARGB32(),
       'linewidth': 3,
     });
     final outline = three.LineLoop(geometry, material)
@@ -202,33 +246,37 @@ class _LandModelViewerState extends State<LandModelViewer> {
 
   @override
   Widget build(BuildContext context) {
+    final palette = context.vinyasaPalette;
     return ClipRRect(
       borderRadius: BorderRadius.circular(16),
       child: Stack(
         fit: StackFit.expand,
         children: [
           Container(
-            color: AppTheme.surfaceColor,
+            color: palette.surface,
             key: ValueKey(_retryNumber),
             child: _threeJs.build(),
           ),
           if (_isLoading && _error == null)
-            const ColoredBox(
-              color: Color(0xDD182421),
+            ColoredBox(
+              color: palette.background.withValues(alpha: 0.9),
               child: Center(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     CircularProgressIndicator(),
                     SizedBox(height: 12),
-                    Text('Downloading and rendering model...'),
+                    Text(
+                      'Downloading and rendering model...',
+                      style: TextStyle(color: palette.foreground),
+                    ),
                   ],
                 ),
               ),
             ),
           if (_error != null)
             ColoredBox(
-              color: const Color(0xEE182421),
+              color: palette.background.withValues(alpha: 0.94),
               child: Center(
                 child: Padding(
                   padding: const EdgeInsets.all(18),
@@ -238,7 +286,7 @@ class _LandModelViewerState extends State<LandModelViewer> {
                       Text(
                         _error!,
                         textAlign: TextAlign.center,
-                        style: TextStyle(color: AppTheme.errorColor),
+                        style: TextStyle(color: palette.error),
                       ),
                       const SizedBox(height: 10),
                       OutlinedButton.icon(
@@ -272,3 +320,34 @@ class _LandModelViewerState extends State<LandModelViewer> {
 
 List<double> localMetresToGltfCoordinates(double x, double y, double height) =>
     [x, height, -y];
+
+double modelCameraFitDistance({
+  required double width,
+  required double height,
+  required double depth,
+  required double aspectRatio,
+}) {
+  final halfWidth = (width.isFinite ? width.abs() : 0) / 2;
+  final halfHeight = (height.isFinite ? height.abs() : 0) / 2;
+  final halfDepth = (depth.isFinite ? depth.abs() : 0) / 2;
+  final safeAspectRatio = aspectRatio.isFinite && aspectRatio > 0
+      ? aspectRatio
+      : 1.0;
+
+  final depthExtent = (halfWidth + halfHeight + halfDepth) / math.sqrt(3);
+  final horizontalExtent = (halfWidth + halfDepth) / math.sqrt(2);
+  final verticalExtent =
+      (halfWidth + 2 * halfHeight + halfDepth) / math.sqrt(6);
+  final verticalHalfFov = 45 * math.pi / 360;
+  final verticalTangent = math.tan(verticalHalfFov);
+  final horizontalTangent = verticalTangent * safeAspectRatio;
+  final fittedDistance =
+      depthExtent +
+      math.max(
+        horizontalExtent / horizontalTangent,
+        verticalExtent / verticalTangent,
+      );
+  return fittedDistance.isFinite && fittedDistance > 0
+      ? fittedDistance * 1.12
+      : 1.0;
+}

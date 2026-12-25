@@ -51,8 +51,11 @@ class AuthSession {
         refreshToken.isEmpty ||
         expiresIn is! num ||
         !expiresIn.isFinite ||
-        userValue is! Map) {
-      throw const FormatException('Supabase returned an incomplete session.');
+        userValue is! Map ||
+        userValue['is_guest'] != true) {
+      throw const FormatException(
+        'The backend returned an incomplete session.',
+      );
     }
     return AuthSession(
       accessToken: accessToken,
@@ -79,7 +82,8 @@ class AuthSession {
         refreshToken is! String ||
         refreshToken.isEmpty ||
         expiresAt is! String ||
-        user is! Map) {
+        user is! Map ||
+        user['is_guest'] != true) {
       throw const FormatException('Stored authentication session is invalid.');
     }
     final parsedExpiry = DateTime.tryParse(expiresAt);
@@ -108,52 +112,48 @@ class AuthSessionService {
   AuthSessionService({
     http.Client? client,
     AuthCredentialStore? credentialStore,
-    Uri? supabaseUri,
-    String? publishableKey,
+    Uri? apiUri,
   }) : _client = client ?? http.Client(),
        _credentialStore = credentialStore ?? SecureAuthCredentialStore(),
-       _supabaseUri = supabaseUri ?? configuredSupabaseUri,
-       _publishableKey = publishableKey ?? configuredPublishableKey;
+       _apiUri = apiUri ?? configuredApiUri;
 
-  static const configuredSupabaseUrl = String.fromEnvironment(
-    'LAND_SUPABASE_URL',
-  );
-  static const configuredPublishableKey = String.fromEnvironment(
-    'LAND_SUPABASE_PUBLISHABLE_KEY',
+  static const _configuredApiUrl = String.fromEnvironment(
+    'LAND_API_BASE_URL',
+    defaultValue: 'http://localhost:8000',
   );
   static final instance = AuthSessionService();
 
   final http.Client _client;
   final AuthCredentialStore _credentialStore;
-  final Uri? _supabaseUri;
-  final String _publishableKey;
+  final Uri _apiUri;
   AuthSession? _session;
   bool _restored = false;
   Future<AuthSession?>? _restoreFuture;
   Future<AuthSession>? _guestSignInFuture;
   Future<AuthSession>? _refreshFuture;
 
-  static Uri? get configuredSupabaseUri {
-    if (configuredSupabaseUrl.isEmpty) return null;
-    final uri = Uri.tryParse(configuredSupabaseUrl);
+  static Uri get configuredApiUri {
+    final uri = Uri.tryParse(_configuredApiUrl);
     if (uri == null ||
         !{'http', 'https'}.contains(uri.scheme) ||
         !uri.hasAuthority ||
         uri.host.isEmpty ||
         uri.userInfo.isNotEmpty) {
-      throw StateError('LAND_SUPABASE_URL must be an absolute HTTP(S) URL.');
+      throw StateError(
+        'LAND_API_BASE_URL must be an absolute HTTP or HTTPS URL.',
+      );
     }
     if (uri.scheme == 'http' &&
         !{'localhost', '127.0.0.1', '::1'}.contains(uri.host)) {
       throw StateError(
-        'LAND_SUPABASE_URL must use HTTPS outside local development.',
+        'LAND_API_BASE_URL must use HTTPS outside local development.',
       );
     }
     return uri;
   }
 
   AuthSession? get currentSession => _session;
-  bool get isConfigured => _supabaseUri != null && _publishableKey.isNotEmpty;
+  bool get isConfigured => true;
 
   Future<AuthSession?> restoreSession() {
     if (_restored) return Future.value(_session);
@@ -193,9 +193,9 @@ class AuthSessionService {
   }
 
   Future<AuthSession?> ensureGuestSession() async {
-    if (!isConfigured) return null;
     final restored = await restoreSession();
     if (restored != null) return restored;
+    if (!isConfigured) return null;
     final existingRequest = _guestSignInFuture;
     if (existingRequest != null) return existingRequest;
     final request = _signInAnonymously();
@@ -212,37 +212,8 @@ class AuthSessionService {
   Future<AuthSession> _signInAnonymously() async {
     final response = await _request(
       'POST',
-      '/auth/v1/signup',
-      body: const {'data': <String, Object?>{}},
-    );
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw _error(response);
-    }
-    return _saveSession(_decodeObject(response.body));
-  }
-
-  Future<AuthSession?> signUp(String email, String password) async {
-    final response = await _request(
-      'POST',
-      '/auth/v1/signup',
-      body: {'email': email.trim(), 'password': password},
-    );
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw _error(response);
-    }
-    final decoded = _decodeObject(response.body);
-    if (decoded['access_token'] == null) {
-      return null;
-    }
-    return _saveSession(decoded);
-  }
-
-  Future<AuthSession> signIn(String email, String password) async {
-    final response = await _request(
-      'POST',
-      '/auth/v1/token',
-      query: {'grant_type': 'password'},
-      body: {'email': email.trim(), 'password': password},
+      '/api/v1/auth/guest',
+      body: const <String, Object?>{},
     );
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw _error(response);
@@ -267,12 +238,11 @@ class AuthSessionService {
   Future<AuthSession> _refreshStoredSession() async {
     final session = _session;
     if (session == null) {
-      throw const LandAuthException('Sign in before refreshing the session.');
+      throw const LandAuthException('A guest session is required to refresh.');
     }
     final response = await _request(
       'POST',
-      '/auth/v1/token',
-      query: {'grant_type': 'refresh_token'},
+      '/api/v1/auth/refresh',
       body: {'refresh_token': session.refreshToken},
     );
     if (response.statusCode < 200 || response.statusCode >= 300) {
@@ -285,7 +255,7 @@ class AuthSessionService {
     final refreshedUser = refreshed['user'];
     if (refreshedUser is! Map || refreshedUser['id'] != session.user['id']) {
       throw const LandAuthException(
-        'Supabase returned a different user while refreshing the session.',
+        'The server returned a different guest while refreshing the session.',
       );
     }
     return _saveSession(refreshed);
@@ -309,7 +279,7 @@ class AuthSessionService {
       try {
         final response = await _request(
           'POST',
-          '/auth/v1/logout',
+          '/api/v1/auth/logout',
           accessToken: session.accessToken,
         );
         if (response.statusCode < 200 || response.statusCode >= 300) {
@@ -341,12 +311,15 @@ class AuthSessionService {
       final decoded = _decodeObject(response.body);
       final code = decoded['error_code'] ?? decoded['code'];
       final detail =
+          decoded['detail'] ??
           decoded['msg'] ??
           decoded['message'] ??
           decoded['error_description'] ??
           decoded['error'];
       final normalized = '$code $detail'.toLowerCase();
       return normalized.contains('invalid refresh token') ||
+          normalized.contains('refresh token is invalid') ||
+          normalized.contains('refresh token already used') ||
           normalized.contains('refresh_token_not_found') ||
           normalized.contains('refresh_token_already_used') ||
           normalized.contains('refresh token expired');
@@ -377,22 +350,15 @@ class AuthSessionService {
     Map<String, Object?>? body,
     String? accessToken,
   }) async {
-    final uri = _supabaseUri;
-    if (uri == null || _publishableKey.isEmpty) {
-      throw const LandAuthException(
-        'Configure LAND_SUPABASE_URL and LAND_SUPABASE_PUBLISHABLE_KEY to use accounts.',
-      );
-    }
     try {
       return await _client
           .send(
             http.Request(
                 method,
-                uri.replace(path: path, queryParameters: query),
+                _apiUri.replace(path: path, queryParameters: query),
               )
               ..headers.addAll({
                 'accept': 'application/json',
-                'apikey': _publishableKey,
                 if (body != null) 'content-type': 'application/json',
                 if (accessToken != null) 'authorization': 'Bearer $accessToken',
               })
@@ -404,7 +370,7 @@ class AuthSessionService {
       throw const LandAuthException('The authentication request timed out.');
     } on http.ClientException catch (error) {
       throw LandAuthException(
-        'Could not connect to Supabase: ${error.message}',
+        'Could not connect to the VINYASA backend: ${error.message}',
       );
     }
   }
@@ -415,7 +381,7 @@ class AuthSessionService {
       if (decoded is Map) return Map<String, dynamic>.from(decoded);
       throw const FormatException('Expected an object.');
     } on FormatException catch (error) {
-      throw LandAuthException('Invalid Supabase response: ${error.message}');
+      throw LandAuthException('Invalid backend response: ${error.message}');
     }
   }
 
@@ -424,7 +390,10 @@ class AuthSessionService {
     try {
       final decoded = _decodeObject(response.body);
       final detail =
-          decoded['msg'] ?? decoded['message'] ?? decoded['error_description'];
+          decoded['detail'] ??
+          decoded['msg'] ??
+          decoded['message'] ??
+          decoded['error_description'];
       if (detail is String && detail.isNotEmpty) message = detail;
     } on LandAuthException {
       // Keep the HTTP status when the server does not return a JSON object.

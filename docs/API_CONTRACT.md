@@ -12,7 +12,7 @@ boundary and runtime environment.
 | --- | --- | --- | --- |
 | `GET` | `/` | None | `200`, backend identification JSON |
 | `GET` | `/health` | None | `200`, health JSON |
-| `GET` | `/ready` | None | `200` when the configured database accepts a query; otherwise `503` |
+| `GET` | `/ready` | None | `200` when private local project/session storage is writable; otherwise `503` |
 | `POST` | `/api/v1/boundaries/validate` | JSON `BoundaryRequest` | `200`, `BoundaryValidationResult` JSON |
 | `POST` | `/api/v1/boundaries/upload` | Multipart form with `file` | `200`, `BoundaryValidationResult` JSON |
 | `POST` | `/api/v1/lands/classify` | JSON `LandClassificationRequest` | `200`, geometry-derived classes and features |
@@ -164,12 +164,13 @@ positive integer environment variable `MAX_UPLOAD_SIZE_BYTES`.
 
 ## Persistent project endpoints
 
-All `/api/v1/auth/*` and `/api/v1/projects/*` routes require a valid Supabase
-access token in `Authorization: Bearer <access-token>`. The Flutter app can
-obtain an anonymous guest session when Supabase public configuration is
-provided. Every project and asset query is scoped to the token's user ID;
-requests for another user's project or asset return `404` rather than exposing
-its existence.
+`POST /api/v1/auth/guest` creates a local guest session, returning a short-lived
+Bearer access token and a rotating refresh token. `POST /api/v1/auth/refresh`
+accepts the refresh token in JSON and invalidates its previous generation.
+`POST /api/v1/auth/logout` revokes the active session. `/api/v1/auth/*` profile
+and `/api/v1/projects/*` routes use the local signed Bearer token. Project and
+asset access is scoped to its guest owner; requests from another guest return
+`404` rather than exposing resource existence.
 
 `POST /api/v1/projects` accepts `name` (required, 1–200 characters) and
 optional `description`, `location`, and `intended_land_use`. `PATCH` accepts
@@ -192,10 +193,11 @@ have the layout-specific `/model` route. These routes proxy through the
 backend and do not issue public or signed Storage URLs. A failed project
 deletion or storage cleanup returns an error instead of reporting success.
 
-`GET /health` is a liveness check only. `GET /ready` executes `SELECT 1`
-against the explicitly configured `DATABASE_URL`; it returns
-`{"status":"ready","database":"available"}` on success or `503` if the
-database is missing or unavailable. It never silently falls back to SQLite.
+`GET /health` is a liveness check only. `GET /ready` verifies that the private
+local project and session directories can be initialized and written. It
+returns `{"status":"ready","storage":"available","database":"not_required"}`
+on success or `503` when local storage is unavailable. The application does
+not require or connect to a database.
 
 ## Successful responses
 
@@ -205,17 +207,14 @@ database is missing or unavailable. It never silently falls back to SQLite.
 
 ```json
 {
-  "message": "3D LAND backend is running."
+  "message": "VINYASA backend is running."
 }
 ```
 
 ### Readiness
 
-`GET /health` is a liveness check and does not imply database availability.
-`GET /ready` executes `SELECT 1` against the explicitly configured
-`DATABASE_URL`; it returns `{"status":"ready","database":"available"}` on
-success or `503` when the database is unconfigured or unavailable. It never
-falls back to SQLite.
+`GET /health` is a liveness check. `GET /ready` checks writable local file
+storage and reports that a database is not required.
 
 ### Health
 

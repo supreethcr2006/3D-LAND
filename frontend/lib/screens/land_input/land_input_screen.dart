@@ -6,7 +6,9 @@ import '../../widgets/planning_rule_set_picker.dart';
 import '../results/land_results_screen.dart';
 
 class LandInputScreen extends StatefulWidget {
-  const LandInputScreen({super.key});
+  const LandInputScreen({super.key, this.initialProjectName});
+
+  final String? initialProjectName;
 
   @override
   State<LandInputScreen> createState() => _LandInputScreenState();
@@ -32,6 +34,12 @@ class _LandInputScreenState extends State<LandInputScreen> {
   String _orientation = 'auto';
   String _ruleSet = 'structural';
   String _planningArea = 'unknown';
+
+  @override
+  void initState() {
+    super.initState();
+    _projectNameController.text = widget.initialProjectName ?? '';
+  }
 
   @override
   void dispose() {
@@ -65,13 +73,14 @@ class _LandInputScreenState extends State<LandInputScreen> {
     bool allowZero = false,
     double? maximum,
   }) {
+    final palette = context.vinyasaPalette;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
           label,
-          style: const TextStyle(
-            color: AppTheme.textColor,
+          style: TextStyle(
+            color: palette.foreground,
             fontWeight: FontWeight.w600,
             fontSize: 14,
           ),
@@ -80,16 +89,13 @@ class _LandInputScreenState extends State<LandInputScreen> {
         TextFormField(
           controller: controller,
           keyboardType: keyboardType,
-          style: const TextStyle(color: AppTheme.textColor),
+          style: TextStyle(color: palette.foreground),
           decoration: InputDecoration(
             hintText: hint,
-            prefixIcon: Icon(icon, color: AppTheme.secondaryColor),
+            prefixIcon: Icon(icon, color: palette.secondaryText),
             filled: true,
-            fillColor: AppTheme.surfaceColor,
-            hintStyle: const TextStyle(
-              color: AppTheme.secondaryColor,
-              fontSize: 13,
-            ),
+            fillColor: palette.surface,
+            hintStyle: TextStyle(color: palette.secondaryText, fontSize: 13),
             border: OutlineInputBorder(
               borderRadius: BorderRadius.circular(12),
               borderSide: BorderSide.none,
@@ -127,21 +133,22 @@ class _LandInputScreenState extends State<LandInputScreen> {
   // ------------------------------------------------------------
 
   Widget _buildSectionTitle(String title, String subtitle) {
+    final palette = context.vinyasaPalette;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
           title,
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 19,
             fontWeight: FontWeight.bold,
-            color: AppTheme.textColor,
+            color: palette.foreground,
           ),
         ),
         const SizedBox(height: 5),
         Text(
           subtitle,
-          style: const TextStyle(fontSize: 13, color: AppTheme.secondaryColor),
+          style: TextStyle(fontSize: 13, color: palette.secondaryText),
         ),
       ],
     );
@@ -258,7 +265,9 @@ class _LandInputScreenState extends State<LandInputScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final palette = context.vinyasaPalette;
     return Scaffold(
+      key: const ValueKey('vinyasa-manual-coordinates'),
       appBar: AppBar(title: const Text('Land Details')),
       body: SafeArea(
         child: Form(
@@ -272,24 +281,24 @@ class _LandInputScreenState extends State<LandInputScreen> {
                 // HEADER
                 // ------------------------------------------------
 
-                const Text(
+                Text(
                   'Enter Your Land Details',
                   style: TextStyle(
                     fontSize: 25,
                     fontWeight: FontWeight.bold,
-                    color: AppTheme.textColor,
+                    color: palette.foreground,
                   ),
                 ),
 
                 const SizedBox(height: 8),
 
-                const Text(
+                Text(
                   'Provide the basic information about your land '
                   'to begin planning.',
                   style: TextStyle(
                     fontSize: 14,
                     height: 1.5,
-                    color: AppTheme.secondaryColor,
+                    color: palette.secondaryText,
                   ),
                 ),
 
@@ -324,11 +333,11 @@ class _LandInputScreenState extends State<LandInputScreen> {
                   minLines: 4,
                   maxLines: 7,
                   keyboardType: TextInputType.multiline,
-                  style: const TextStyle(color: AppTheme.textColor),
+                  style: TextStyle(color: palette.foreground),
                   decoration: InputDecoration(
                     hintText: 'longitude,latitude\n77.5945,12.9715\n77.5955,12.9715\n77.5955,12.9725',
                     filled: true,
-                    fillColor: AppTheme.surfaceColor,
+                    fillColor: palette.surface,
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(12),
                       borderSide: BorderSide.none,
@@ -344,12 +353,12 @@ class _LandInputScreenState extends State<LandInputScreen> {
                     width: double.infinity,
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: AppTheme.errorColor.withValues(alpha: 0.12),
+                      color: palette.error.withValues(alpha: 0.12),
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: Text(
                       _error!,
-                      style: const TextStyle(color: AppTheme.errorColor),
+                      style: TextStyle(color: palette.error),
                     ),
                   ),
                 ],
@@ -570,12 +579,9 @@ class _LandInputScreenState extends State<LandInputScreen> {
                         },
                 ),
                 const SizedBox(height: 8),
-                const Text(
+                Text(
                   'Rule sets are not legally enforced unless their source and applicability are verified.',
-                  style: TextStyle(
-                    color: AppTheme.secondaryColor,
-                    fontSize: 12,
-                  ),
+                  style: TextStyle(color: palette.secondaryText, fontSize: 12),
                 ),
 
                 const SizedBox(height: 32),
@@ -602,8 +608,8 @@ class _LandInputScreenState extends State<LandInputScreen> {
                       ),
                     ),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: AppTheme.primaryColor,
-                      foregroundColor: Colors.white,
+                      backgroundColor: Theme.of(context).colorScheme.primary,
+                      foregroundColor: Theme.of(context).colorScheme.onPrimary,
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(14),
                       ),

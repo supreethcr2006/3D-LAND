@@ -1,8 +1,10 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:landgen_3d/core/network/auth_session_service.dart';
 import 'package:landgen_3d/core/network/land_api_service.dart';
 
 void main() {
@@ -101,6 +103,121 @@ void main() {
   );
 
   test(
+    'allows non-persistent boundary generation when guest auth is unavailable',
+    () async {
+      var requests = 0;
+      final service = LandApiService(
+        client: MockClient((request) async {
+          requests++;
+          expect(request.url.path, '/api/v1/lands');
+          expect(request.headers.containsKey('authorization'), isFalse);
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          expect(body.containsKey('project_id'), isFalse);
+          return generationResponse(landId: 'land-preview', name: 'Preview');
+        }),
+        baseUri: backendUri,
+        accessTokenProvider: () async {
+          throw const LandAuthException('Anonymous sign-in unavailable');
+        },
+        autoCreateProjects: true,
+        requireAuthenticatedMutations: true,
+      );
+
+      final result = await service.createLand(
+        coordinates: const [
+          [77, 12],
+          [77.001, 12],
+          [77.001, 12.001],
+          [77, 12.001],
+          [77, 12],
+        ],
+        name: 'Preview',
+        requirements: const LandPlanningRequirements(
+          plotWidth: 10,
+          plotLength: 10,
+        ),
+      );
+
+      expect(requests, 1);
+      expect(result.projectId, isNull);
+    },
+  );
+
+  test(
+    'keeps project-scoped generation blocked when guest auth is unavailable',
+    () async {
+      var requests = 0;
+      final service = LandApiService(
+        client: MockClient((_) async {
+          requests++;
+          return generationResponse(landId: 'land', name: 'Saved');
+        }),
+        baseUri: backendUri,
+        accessTokenProvider: () async {
+          throw const LandAuthException('Anonymous sign-in unavailable');
+        },
+        autoCreateProjects: true,
+        requireAuthenticatedMutations: true,
+      );
+
+      await expectLater(
+        service.createLand(
+          coordinates: const [
+            [77, 12],
+            [77.001, 12],
+            [77.001, 12.001],
+            [77, 12.001],
+            [77, 12],
+          ],
+          name: 'Saved',
+          projectId: 'existing-project',
+          requirements: const LandPlanningRequirements(
+            plotWidth: 10,
+            plotLength: 10,
+          ),
+        ),
+        throwsA(isA<LandAuthException>()),
+      );
+
+      expect(requests, 0);
+    },
+  );
+
+  test(
+    'allows non-persistent CSV generation when guest auth is unavailable',
+    () async {
+      var requests = 0;
+      final service = LandApiService(
+        client: MockClient((request) async {
+          requests++;
+          expect(request.url.path, '/api/v1/lands/upload');
+          expect(request.headers.containsKey('authorization'), isFalse);
+          return generationResponse(landId: 'csv-preview', name: 'CSV preview');
+        }),
+        baseUri: backendUri,
+        accessTokenProvider: () async {
+          throw const LandAuthException('Anonymous sign-in unavailable');
+        },
+        autoCreateProjects: true,
+        requireAuthenticatedMutations: true,
+      );
+
+      final result = await service.createLandFromCsv(
+        filename: 'boundary.csv',
+        bytes: Uint8List(0),
+        name: 'CSV preview',
+        requirements: const LandPlanningRequirements(
+          plotWidth: 10,
+          plotLength: 10,
+        ),
+      );
+
+      expect(requests, 1);
+      expect(result.projectId, isNull);
+    },
+  );
+
+  test(
     'lists and deletes only through authenticated project endpoints',
     () async {
       var deleteCalled = false;
@@ -127,6 +244,7 @@ void main() {
               200,
             );
           }
+
           expect(request.method, 'DELETE');
           expect(request.url.path, '/api/v1/projects/project-2');
           deleteCalled = true;
@@ -168,6 +286,7 @@ void main() {
               200,
             );
           }
+
           expect(
             request.url.path,
             '/api/v1/projects/project-3/assets/asset-1/download',
@@ -188,3 +307,26 @@ void main() {
     },
   );
 }
+
+http.Response generationResponse({
+  required String landId,
+  required String name,
+}) => http.Response(
+  jsonEncode({
+    'area': 200,
+    'perimeter': 60,
+    'local_coordinates': [
+      [0, 0],
+      [20, 0],
+      [20, 10],
+      [0, 10],
+      [0, 0],
+    ],
+    'land_id': landId,
+    'name': name,
+    'model_download_url': '/api/v1/lands/$landId/model',
+    'classification': {'classifications': [], 'features': {}},
+    'layout': null,
+  }),
+  200,
+);

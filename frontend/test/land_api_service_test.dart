@@ -17,6 +17,168 @@ void main() {
     [77.1, 12.9],
   ];
 
+  test(
+    'singleton-style mutation guard rejects unauthenticated persistence',
+    () async {
+      final service = LandApiService(
+        client: MockClient(
+          (_) async => fail('No persistence request expected'),
+        ),
+        baseUri: baseUri,
+        accessTokenProvider: () async => null,
+        requireAuthenticatedMutations: true,
+      );
+
+      await expectLater(
+        service.createProject(name: 'No session'),
+        throwsA(
+          isA<LandApiException>().having(
+            (error) => error.message,
+            'message',
+            contains('Authenticated project access is disabled'),
+          ),
+        ),
+      );
+    },
+  );
+
+  test(
+    'requires a guest token before generating into a supplied project',
+    () async {
+      var requests = 0;
+      final service = LandApiService(
+        client: MockClient((_) async {
+          requests++;
+          return http.Response('{}', 200);
+        }),
+        baseUri: baseUri,
+        accessTokenProvider: () async => null,
+        requireAuthenticatedMutations: true,
+        autoCreateProjects: false,
+      );
+      final requirements = const LandPlanningRequirements(
+        plotWidth: 10,
+        plotLength: 15,
+      );
+
+      await expectLater(
+        service.createLand(
+          coordinates: coordinates,
+          name: 'Existing project',
+          requirements: requirements,
+          projectId: 'private-project',
+        ),
+        throwsA(isA<LandApiException>()),
+      );
+      await expectLater(
+        service.createLandFromCsv(
+          filename: 'boundary.csv',
+          bytes: Uint8List.fromList(utf8.encode('longitude,latitude\n')),
+          name: 'Existing project',
+          requirements: requirements,
+          projectId: 'private-project',
+        ),
+        throwsA(isA<LandApiException>()),
+      );
+      await expectLater(
+        service.recommendLayout(
+          coordinates: coordinates,
+          name: 'Existing project',
+          requirements: requirements,
+          projectId: 'private-project',
+        ),
+        throwsA(isA<LandApiException>()),
+      );
+      await expectLater(
+        service.validateLayout(
+          landBoundary: const [
+            [0, 0],
+            [20, 0],
+            [20, 10],
+            [0, 10],
+          ],
+          layout: const {},
+          projectId: 'private-project',
+        ),
+        throwsA(isA<LandApiException>()),
+      );
+      await expectLater(
+        service.compareLayouts(
+          landBoundary: const [
+            [0, 0],
+            [20, 0],
+            [20, 10],
+            [0, 10],
+          ],
+          layouts: const [],
+          projectId: 'private-project',
+        ),
+        throwsA(isA<LandApiException>()),
+      );
+
+      expect(requests, 0);
+    },
+  );
+
+  test(
+    'allows generation without a project when persistence is disabled',
+    () async {
+      final requests = <http.Request>[];
+      final service = LandApiService(
+        client: MockClient((request) async {
+          requests.add(request);
+          expect(request.headers.containsKey('authorization'), isFalse);
+          return http.Response(
+            jsonEncode({
+              'area': 200,
+              'perimeter': 60,
+              'local_coordinates': [
+                [0, 0],
+                [20, 0],
+                [20, 10],
+                [0, 10],
+                [0, 0],
+              ],
+              'land_id': 'preview-land',
+              'name': 'Preview land',
+              'model_download_url': '/api/v1/lands/preview-land/model',
+              'classification': {'classifications': [], 'features': {}},
+              'layout': null,
+            }),
+            200,
+          );
+        }),
+        baseUri: baseUri,
+        accessTokenProvider: () async => null,
+        requireAuthenticatedMutations: true,
+        autoCreateProjects: false,
+      );
+      final requirements = const LandPlanningRequirements(
+        plotWidth: 10,
+        plotLength: 15,
+      );
+
+      final generated = await service.createLand(
+        coordinates: coordinates,
+        name: 'Preview land',
+        requirements: requirements,
+      );
+      final uploaded = await service.createLandFromCsv(
+        filename: 'boundary.csv',
+        bytes: Uint8List.fromList(utf8.encode('longitude,latitude\n')),
+        name: 'Preview land',
+        requirements: requirements,
+      );
+
+      expect(generated.landId, 'preview-land');
+      expect(uploaded.landId, 'preview-land');
+      expect(requests.map((request) => request.url.path), [
+        '/api/v1/lands',
+        '/api/v1/lands/upload',
+      ]);
+    },
+  );
+
   test('automatic planning omits manual plot dimensions by default', () {
     const requirements = LandPlanningRequirements();
 

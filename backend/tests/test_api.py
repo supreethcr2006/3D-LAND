@@ -44,7 +44,7 @@ def assert_metric_response(result):
 def test_root_identifies_backend():
     response = client.get("/")
     assert response.status_code == 200
-    assert "3D LAND backend" in response.json()["message"]
+    assert "VINYASA backend" in response.json()["message"]
 
 
 def test_health_is_healthy():
@@ -53,31 +53,22 @@ def test_health_is_healthy():
     assert response.json() == {"status": "healthy"}
 
 
-def test_readiness_reports_missing_database_configuration(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    monkeypatch.delenv("DATABASE_URL", raising=False)
-
-    response = client.get("/ready")
-
-    assert response.status_code == 503
-    assert response.json() == {"detail": "Project database is unavailable."}
-
-
-def test_readiness_checks_database_connectivity(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("DATABASE_URL", "sqlite://")
-
+def test_readiness_checks_local_file_storage():
     response = client.get("/ready")
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ready", "database": "available"}
+    assert response.json() == {
+        "status": "ready",
+        "storage": "available",
+        "database": "not_required",
+    }
 
 
 def test_openapi_documents_boundary_routes_and_supported_metadata():
     response = client.get("/openapi.json")
     assert response.status_code == 200
     spec = response.json()
-    assert spec["info"]["title"] == "3D LAND Backend"
+    assert spec["info"]["title"] == "VINYASA Backend"
     assert "/api/v1/boundaries/validate" in spec["paths"]
     assert "/api/v1/boundaries/upload" in spec["paths"]
     schema = spec["components"]["schemas"]["BoundaryRequest"]

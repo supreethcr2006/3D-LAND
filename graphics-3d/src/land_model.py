@@ -13,6 +13,8 @@ PLOT_COLOR = [224, 211, 181, 255]
 PARK_COLOR = [100, 169, 111, 255]
 SETBACK_COLOR = [190, 188, 177, 255]
 BUILDING_COLOR = [190, 155, 109, 255]
+BUILDING_FOOTPRINT_INSET_RATIO = 0.12
+BUILDING_FOOTPRINT_MAX_INSET = 1.0
 PLOT_BOUNDARY_COLOR = [101, 88, 68, 255]
 PLOT_BOUNDARY_WIDTH = 0.15
 BULK_LAYOUT_THRESHOLD = 256
@@ -78,6 +80,16 @@ def create_colored_extrusion(polygon: Polygon, height: float, color, component_i
     mesh = trimesh.creation.extrude_polygon(polygon, height=height)
     mesh.metadata = {"component_id": component_id}
     return _set_pbr_material(mesh, color, component_id)
+
+
+def _conceptual_building_footprint(plot_polygon: Polygon):
+    bounds = plot_polygon.bounds
+    smallest_dimension = min(bounds[2] - bounds[0], bounds[3] - bounds[1])
+    inset = min(
+        BUILDING_FOOTPRINT_MAX_INSET,
+        smallest_dimension * BUILDING_FOOTPRINT_INSET_RATIO,
+    )
+    return plot_polygon.buffer(-inset, join_style="mitre")
 
 
 def geometry_from_mapping(geometry_mapping):
@@ -276,13 +288,18 @@ def create_layout_scene(
             )
 
         if building_height is not None:
-            building_mesh = create_colored_extrusion(
-                plot_polygon,
-                building_height,
-                BUILDING_COLOR,
-                f"{plot['plot_id']}_BUILDING",
-            )
-            if building_mesh is not None:
+            footprint = _conceptual_building_footprint(plot_polygon)
+            footprint_parts = iter_polygon_parts(footprint)
+            for part_index, footprint_part in enumerate(footprint_parts, start=1):
+                component_id = f"{plot_id}_BUILDING"
+                if len(footprint_parts) > 1:
+                    component_id = f"{component_id}_{part_index:03d}"
+                building_mesh = create_colored_extrusion(
+                    footprint_part,
+                    building_height,
+                    BUILDING_COLOR,
+                    component_id,
+                )
                 building_mesh.apply_translation(
                     [
                         0,
@@ -297,7 +314,7 @@ def create_layout_scene(
                 else:
                     scene.add_geometry(
                         building_mesh,
-                        geom_name=f"{plot['plot_id']}_BUILDING",
+                        geom_name=component_id,
                     )
 
     if boundary_meshes:

@@ -194,7 +194,11 @@ class LandGenerationRequest(BoundaryRequest):
         description="Preferred plot orientation.",
     )
     extrusion_height: FiniteFloat = Field(default=0.5, gt=0, description="Land base extrusion height.")
-    building_height: FiniteFloat | None = Field(default=None, gt=0, description="Optional building/plot extrusion height.")
+    building_height: FiniteFloat | None = Field(
+        default=4.0,
+        gt=0,
+        description="Conceptual building massing height in metres.",
+    )
 
     @model_validator(mode="after")
     def validate_plot_count_range(self) -> "LandGenerationRequest":
@@ -250,6 +254,45 @@ class LandGenerationRequest(BoundaryRequest):
         ):
             raise ValueError("min_plot_area must not exceed max_plot_area.")
         return self
+
+
+class PlotCategory(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    width: FiniteFloat = Field(gt=0)
+    length: FiniteFloat = Field(gt=0)
+    quantity: int = Field(ge=1)
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class MixedPlotLayoutRequest(BoundaryRequest):
+    categories: list[PlotCategory] = Field(min_length=1)
+    road_width: FiniteFloat = Field(default=4.0, gt=0)
+    setback_distance: FiniteFloat = Field(default=1.0, ge=0)
+    open_space_percentage: FiniteFloat = Field(default=10.0, ge=0, le=100)
+    building_height: FiniteFloat | None = Field(
+        default=4.0,
+        gt=0,
+        description="Conceptual building massing height in metres.",
+    )
+    preferred_orientation: Literal["auto", "normal", "rotated"] = "auto"
+    land_id: str | None = Field(default=None, max_length=100)
+    project_id: UUID | None = None
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class AdaptivePlotCustomizationRequest(BaseModel):
+    land_boundary: list[tuple[FiniteFloat, FiniteFloat]] = Field(min_length=4)
+    layout: dict[str, Any]
+    plot_id: str = Field(min_length=1, max_length=100)
+    width: FiniteFloat = Field(gt=0)
+    length: FiniteFloat = Field(gt=0)
+    locked: bool = False
+    project_id: UUID | None = None
+    layout_id: UUID | None = None
+
+    model_config = ConfigDict(extra="forbid")
 
 
 class LandClassificationRequest(BoundaryRequest):

@@ -251,6 +251,10 @@ def test_layout_scene_exports_plots_road_and_common_area(tmp_path: Path) -> None
     assert plot_mesh.bounds[0, :2].tolist() == [4.0, 0.0]
     assert plot_mesh.bounds[1, :2].tolist() == [8.0, 4.0]
     assert plot_mesh.area == 16
+    building_mesh = scene.geometry["PLOT_001_BUILDING"]
+    assert building_mesh.bounds[0, :2] == pytest.approx([4.48, 0.48])
+    assert building_mesh.bounds[1, :2] == pytest.approx([7.52, 3.52])
+    assert building_mesh.volume < plot_mesh.area * 3
     assert plot_boundary_mesh.area > 0
     assert plot_boundary_mesh.bounds[0, 2] > plot_mesh.bounds[0, 2]
     assert plot_boundary_mesh.visual.material.baseColorFactor.tolist() == PLOT_BOUNDARY_COLOR
@@ -297,7 +301,10 @@ def test_bulk_layouts_preserve_plots_and_batch_boundaries_and_buildings() -> Non
     assert "PLOT_BOUNDARIES" in scene.geometry
     assert "BUILDING_MASSES" in scene.geometry
     assert scene.geometry["PLOT_BOUNDARIES"].area == pytest.approx(257 * 0.2175)
-    assert scene.geometry["BUILDING_MASSES"].volume == pytest.approx(257 * 0.8 * 0.8 * 3)
+    inset_dimension = 0.8 - (2 * 0.8 * 0.12)
+    assert scene.geometry["BUILDING_MASSES"].volume == pytest.approx(
+        257 * inset_dimension**2 * 3
+    )
 
 
 def test_surface_triangulation_preserves_polygon_holes() -> None:

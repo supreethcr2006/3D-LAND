@@ -136,12 +136,13 @@ def assert_generated_layout_matches_glb(response, artifact_directories):
             building_name = f'{plot["plot_id"]}_BUILDING'
             building_mesh = scene.geometry.get(building_name)
             if building_mesh is not None:
+                inset = min(1.0, min(plot["width"], plot["length"]) * 0.12)
                 building_base = layout["extrusion_height"] + 0.003
                 assert building_mesh.bounds[0, :2].tolist() == pytest.approx(
-                    [polygon.bounds[0], polygon.bounds[1]]
+                    [polygon.bounds[0] + inset, polygon.bounds[1] + inset]
                 )
                 assert building_mesh.bounds[1, :2].tolist() == pytest.approx(
-                    [polygon.bounds[2], polygon.bounds[3]]
+                    [polygon.bounds[2] - inset, polygon.bounds[3] - inset]
                 )
                 assert building_mesh.bounds[:, 2].tolist() == pytest.approx(
                     [building_base, building_base + layout["building_height"]]
@@ -367,6 +368,45 @@ def test_layout_generation_returns_plots_road_setbacks_and_glb(
         individual_buildings <= component_names
         or "BUILDING_MASSES" in component_names
     )
+
+
+def test_mixed_layout_uses_default_conceptual_building_massing(
+    artifact_directories,
+):
+    response = client.post(
+        "/api/v1/layouts/mixed",
+        json={
+            "coordinates": RECTANGLE,
+            "land_id": "mixed-default-massing",
+            "categories": [
+                {"name": "Small", "width": 5, "length": 5, "quantity": 4},
+                {"name": "Large", "width": 10, "length": 5, "quantity": 2},
+            ],
+        },
+    )
+
+    result = assert_generated_layout_matches_glb(response, artifact_directories)
+
+    assert result["layout"]["building_height"] == 4.0
+
+
+def test_regular_layout_uses_default_conceptual_building_massing(
+    artifact_directories,
+):
+    response = client.post(
+        "/api/v1/lands",
+        json={
+            "coordinates": RECTANGLE,
+            "land_id": "regular-default-massing",
+            "plot_width": 200,
+            "plot_length": 200,
+            "preferred_orientation": "normal",
+        },
+    )
+
+    result = assert_generated_layout_matches_glb(response, artifact_directories)
+
+    assert result["layout"]["building_height"] == 4.0
 
 
 def test_preview_recommendation_geometry_is_the_layout_exported_to_glb(

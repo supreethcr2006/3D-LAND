@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "com.landgen3d" "\0"
-            VALUE "FileDescription", "landgen_3d" "\0"
+            VALUE "FileDescription", "VINYASA" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "landgen_3d" "\0"
+            VALUE "InternalName", "VINYASA" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 com.landgen3d. All rights reserved." "\0"
             VALUE "OriginalFilename", "landgen_3d.exe" "\0"
-            VALUE "ProductName", "landgen_3d" "\0"
+            VALUE "ProductName", "VINYASA" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

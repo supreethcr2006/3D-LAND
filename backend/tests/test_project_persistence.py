@@ -1,366 +1,264 @@
-from datetime import datetime, timedelta, timezone
-import json
-import os
-from types import SimpleNamespace
-from uuid import UUID, uuid4
+from uuid import UUID
 
-import httpx
-import jwt
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
-from sqlalchemy.orm import Session
 
-from app.auth import AuthenticatedUser, get_optional_current_user, verify_access_token
-from app.config import get_persistence_settings
-from app.database import apply_authenticated_database_context, get_engine
-from app.geometry import validate_boundary
+from app.auth import session_store
+from app.file_persistence import FileProjectRepository, repository
 from app.main import app
-from app.models import Base, PlanningPreferences, Project, ProjectAsset
-from app.project_persistence import _save_boundary, _save_preferences
-from app.schemas import LandGenerationRequest
-from app.storage import StorageOperationError, SupabaseStorage
 
 
 @pytest.fixture
-def authenticated_client(tmp_path, monkeypatch):
-    database_url = f"sqlite:///{tmp_path / 'projects.db'}"
-    monkeypatch.setenv("DATABASE_URL", database_url)
-    Base.metadata.create_all(get_engine(database_url))
-    user = AuthenticatedUser(
-        id=uuid4(),
-        email="owner@example.test",
-        full_name="Project Owner",
-        metadata={"role": "planner"},
-        claims={},
+def client(tmp_path, monkeypatch):
+    data_dir = tmp_path / "private-data"
+    monkeypatch.setattr(repository, "data_dir", data_dir)
+    monkeypatch.setattr(repository, "projects_dir", data_dir / "projects")
+    monkeypatch.setattr(repository, "locks_dir", data_dir / "locks")
+    monkeypatch.setattr(session_store, "data_dir", data_dir)
+    monkeypatch.setattr(session_store, "sessions_dir", data_dir / "sessions")
+    monkeypatch.setattr(session_store, "locks_dir", data_dir / "locks")
+    monkeypatch.setattr(
+        session_store, "secret_path", data_dir / "session-signing.key"
     )
-    app.dependency_overrides[get_optional_current_user] = lambda: user
-    with TestClient(app) as client:
-        yield client, user
-    app.dependency_overrides.pop(get_optional_current_user, None)
+    with TestClient(app) as test_client:
+        yield test_client
 
 
-def test_project_crud_is_scoped_to_authenticated_owner(authenticated_client):
-    client, user = authenticated_client
+def _guest(client: TestClient) -> tuple[str, str]:
+    response = client.post("/api/v1/auth/guest", json={})
+    assert response.status_code == 201
+    session = response.json()
+    return session["access_token"], session["user"]["id"]
+
+
+def test_guest_sessions_refresh_and_reject_reused_refresh_token(client):
+    response = client.post("/api/v1/auth/guest", json={})
+    assert response.status_code == 201
+    initial = response.json()
+    assert initial["user"]["is_guest"] is True
+    assert initial["user"]["is_anonymous"] is True
+
+    refreshed = client.post(
+        "/api/v1/auth/refresh",
+        json={"refresh_token": initial["refresh_token"]},
+    )
+    assert refreshed.status_code == 200
+    next_session = refreshed.json()
+    assert next_session["user"]["id"] == initial["user"]["id"]
+    assert next_session["refresh_token"] != initial["refresh_token"]
+
+    replay = client.post(
+        "/api/v1/auth/refresh",
+        json={"refresh_token": initial["refresh_token"]},
+    )
+    assert replay.status_code == 401
+
+
+def test_project_crud_persists_to_disk_and_is_owner_scoped(client, tmp_path):
+    owner_token, owner_id = _guest(client)
+    headers = {"Authorization": f"Bearer {owner_token}"}
     created = client.post(
         "/api/v1/projects",
+        headers=headers,
         json={"name": "  Meadow plan  ", "location": "North district"},
     )
-
     assert created.status_code == 201
     project = created.json()
     assert project["name"] == "Meadow plan"
     assert project["status"] == "draft"
 
-    listed = client.get("/api/v1/projects")
-    assert listed.status_code == 200
-    assert [item["id"] for item in listed.json()["projects"]] == [project["id"]]
-
     updated = client.patch(
         f"/api/v1/projects/{project['id']}",
-        json={"description": "First saved version"},
+        headers=headers,
+        json={"description": "First saved version", "location": "South district"},
     )
     assert updated.status_code == 200
     assert updated.json()["description"] == "First saved version"
+    assert updated.json()["location"] == "South district"
 
-    null_name = client.patch(
-        f"/api/v1/projects/{project['id']}",
-        json={"name": None},
-    )
-    assert null_name.status_code == 422
-
-    another_user = AuthenticatedUser(
-        id=uuid4(),
-        email="another@example.test",
-        full_name=None,
-        metadata={},
-        claims={},
-    )
-    app.dependency_overrides[get_optional_current_user] = lambda: another_user
-    try:
-        assert client.get(f"/api/v1/projects/{project['id']}").status_code == 404
-        assert client.get("/api/v1/projects").json()["projects"] == []
-    finally:
-        app.dependency_overrides[get_optional_current_user] = lambda: user
-
-
-def test_project_routes_require_authentication():
-    with TestClient(app) as client:
-        response = client.get("/api/v1/projects")
-
-    assert response.status_code == 401
-
-
-def test_project_boundary_restores_reversible_projection_metadata(
-    authenticated_client,
-):
-    client, _ = authenticated_client
-    created = client.post("/api/v1/projects", json={"name": "Boundary project"})
-    assert created.status_code == 201
-    project_id = UUID(created.json()["id"])
-    original_coordinates = [
-        [-0.001, 0.0],
-        [0.001, 0.0],
-        [0.001, 0.001],
-        [-0.001, 0.001],
-        [-0.001, 0.0],
-    ]
-    boundary = validate_boundary(original_coordinates)
-    database_url = os.environ["DATABASE_URL"]
-    with Session(get_engine(database_url)) as session:
-        _save_boundary(
-            session,
-            project_id,
-            original_coordinates,
-            boundary["local_coordinates"],
-            boundary["area"],
-            boundary["perimeter"],
-            boundary["projection_metadata"],
-            "manual",
-        )
-        session.commit()
-
-    restored = client.get(f"/api/v1/projects/{project_id}")
-
-    assert restored.status_code == 200
-    assert (
-        restored.json()["boundary"]["projection_metadata"]
-        == boundary["projection_metadata"]
-    )
-
-
-def test_planning_preferences_persist_mode_and_objective(authenticated_client):
-    client, _ = authenticated_client
-    created = client.post("/api/v1/projects", json={"name": "Planning project"})
-    assert created.status_code == 201
-    project_id = UUID(created.json()["id"])
-    coordinates = [
-        [0.0, 0.0],
-        [0.001, 0.0],
-        [0.001, 0.001],
-        [0.0, 0.001],
-    ]
-    request = LandGenerationRequest(
-        coordinates=coordinates,
-        planning_mode="automatic",
-        optimization_objective="green_development",
-    )
-    database_url = os.environ["DATABASE_URL"]
-    with Session(get_engine(database_url)) as session:
-        project = session.get(Project, project_id)
-        assert project is not None
-        _save_preferences(session, project, request)
-        session.commit()
-        preferences = session.scalar(
-            select(PlanningPreferences).where(
-                PlanningPreferences.project_id == project_id
-            )
-        )
-
-    assert preferences is not None
-    assert preferences.planning_mode == "automatic"
-    assert preferences.planning_constraints["optimization_objective"] == (
-        "green_development"
-    )
-
-
-def test_storage_bucket_uses_configured_name_and_expected_default(monkeypatch):
-    monkeypatch.setenv("SUPABASE_STORAGE_BUCKET", "3D LAND")
-    assert get_persistence_settings().supabase_storage_bucket == "3D LAND"
-
-    monkeypatch.delenv("SUPABASE_STORAGE_BUCKET")
-    assert get_persistence_settings().supabase_storage_bucket == "3D LAND"
-
-
-def test_authenticated_database_context_sets_owner_claims_and_backend_marker(
-    monkeypatch,
-):
-    calls = []
-    listeners = []
-    monkeypatch.setattr(
-        "app.database.event.listen",
-        lambda session, event_name, listener: listeners.append(listener),
-    )
-
-    class SessionStub:
-        bind = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
-
-        def execute(self, statement, params=None):
-            calls.append((str(statement), params))
-
-    user_id = uuid4()
-    original_claims = {"sub": "ignored", "role": "anon", "aud": "authenticated"}
-    apply_authenticated_database_context(SessionStub(), user_id, original_claims)
-
-    assert calls[0][0] == "SET LOCAL ROLE authenticated"
-    assert "set_config('app.vinyasa_backend', 'true', true)" in calls[1][0]
-    assert calls[1][1]["user_id"] == str(user_id)
-    assert json.loads(calls[1][1]["claims"]) == {
-        "sub": str(user_id),
-        "role": "authenticated",
-        "aud": "authenticated",
-    }
-    assert original_claims["sub"] == "ignored"
-
-    class ConnectionStub:
-        def execute(self, statement, params=None):
-            calls.append((str(statement), params))
-
-    listeners[0](SessionStub(), object(), ConnectionStub())
-
-    assert calls[2][0] == "SET LOCAL ROLE authenticated"
-    assert "set_config('app.vinyasa_backend', 'true', true)" in calls[3][0]
-    assert calls[3][1]["user_id"] == str(user_id)
-
-
-def test_authenticated_database_context_skips_sqlite():
-    calls = []
-
-    class SessionStub:
-        bind = SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
-
-        def execute(self, statement, params=None):
-            calls.append((statement, params))
-
-    apply_authenticated_database_context(SessionStub(), uuid4(), {})
-
-    assert calls == []
-
-
-def test_project_asset_listing_and_download_enforce_project_ownership(
-    authenticated_client, monkeypatch
-):
-    client, user = authenticated_client
-    created = client.post("/api/v1/projects", json={"name": "Survey project"})
-    project_id = created.json()["id"]
-    asset = ProjectAsset(
-        project_id=UUID(project_id),
-        file_type="survey_csv",
-        file_name="survey.csv",
-        bucket="3D LAND",
-        object_path=f"{user.id}/{project_id}/uploads/survey.csv",
-        file_size=8,
-        content_type="text/csv",
-        generation_status="completed",
-    )
-    with Session(get_engine(os.environ["DATABASE_URL"])) as session:
-        session.add(asset)
-        session.commit()
-        asset_id = str(asset.id)
-
-    downloads = []
-
-    def fake_download(self, object_path):
-        downloads.append(object_path)
-        return b"csv-data", "text/csv"
-
-    monkeypatch.setattr(SupabaseStorage, "download", fake_download)
-
-    listed = client.get(f"/api/v1/projects/{project_id}/assets")
+    listed = client.get("/api/v1/projects", headers=headers)
     assert listed.status_code == 200
-    assert listed.json()["assets"][0]["id"] == asset_id
-    assert "object_path" not in listed.json()["assets"][0]
+    assert [item["id"] for item in listed.json()["projects"]] == [project["id"]]
+
+    second_token, _ = _guest(client)
+    other_headers = {"Authorization": f"Bearer {second_token}"}
+    assert client.get(
+        f"/api/v1/projects/{project['id']}", headers=other_headers
+    ).status_code == 404
+    assert client.get("/api/v1/projects", headers=other_headers).json()[
+        "projects"
+    ] == []
+
+    reopened = FileProjectRepository(tmp_path / "private-data")
+    assert reopened.get_project(owner_id, project["id"])["project"]["name"] == (
+        "Meadow plan"
+    )
+    assert reopened.get_project(owner_id, project["id"])["project"][
+        "description"
+    ] == "First saved version"
+
+
+def test_project_routes_require_a_valid_guest_token(client):
+    project_list = client.get("/api/v1/projects")
+    assert project_list.status_code == 401
+    invalid_token = client.get(
+        "/api/v1/projects",
+        headers={"Authorization": "Bearer not-a-valid-token"},
+    )
+    assert invalid_token.status_code == 401
+
+
+def test_logout_revokes_the_guest_access_token(client):
+    access_token, _ = _guest(client)
+    headers = {"Authorization": f"Bearer {access_token}"}
+
+    logged_out = client.post("/api/v1/auth/logout", headers=headers)
+
+    assert logged_out.status_code == 204
+    assert client.get("/api/v1/projects", headers=headers).status_code == 401
+
+
+def test_glb_assets_are_private_to_the_owning_guest(client):
+    access_token, owner_id = _guest(client)
+    headers = {"Authorization": f"Bearer {access_token}"}
+    project = client.post(
+        "/api/v1/projects",
+        headers=headers,
+        json={"name": "Survey project"},
+    ).json()
+    project_id = UUID(project["id"])
+    revision = repository.start_revision(
+        owner_id,
+        project_id,
+        name="Initial layout",
+        input_method="manual",
+        boundary={"area": 100.0, "original_coordinates": []},
+        analysis={},
+        preferences={},
+    )
+    revision_id = UUID(revision["id"])
+    repository.complete_revision(
+        owner_id,
+        project_id,
+        revision_id,
+        result={
+            "name": "Initial layout",
+            "area": 100.0,
+            "layout": {
+                "plots": [{"id": "plot-1"}],
+                "road": {"area": 10.0},
+                "common_areas": [],
+                "buildable_area": 90.0,
+            },
+        },
+        model_bytes=b"real-glb-test-payload",
+        model_file_name="layout.glb",
+        survey_csv=None,
+        analysis={},
+        preferences={},
+    )
 
     downloaded = client.get(
-        f"/api/v1/projects/{project_id}/assets/{asset_id}/download"
+        f"/api/v1/projects/{project_id}/layouts/{revision_id}/model",
+        headers=headers,
     )
     assert downloaded.status_code == 200
-    assert downloaded.content == b"csv-data"
-    assert downloaded.headers["content-type"] == "text/csv; charset=utf-8"
-    assert downloads == [asset.object_path]
+    assert downloaded.content == b"real-glb-test-payload"
+    assert downloaded.headers["content-type"] == "model/gltf-binary"
 
-    another_user = AuthenticatedUser(
-        id=uuid4(),
-        email="another@example.test",
-        full_name=None,
-        metadata={},
-        claims={},
+    second_token, _ = _guest(client)
+    denied = client.get(
+        f"/api/v1/projects/{project_id}/layouts/{revision_id}/model",
+        headers={"Authorization": f"Bearer {second_token}"},
     )
-    app.dependency_overrides[get_optional_current_user] = lambda: another_user
-    try:
-        assert client.get(f"/api/v1/projects/{project_id}/assets").status_code == 404
-        assert (
-            client.get(
-                f"/api/v1/projects/{project_id}/assets/{asset_id}/download"
-            ).status_code
-            == 404
-        )
-        assert downloads == [asset.object_path]
-    finally:
-        app.dependency_overrides.pop(get_optional_current_user, None)
+    assert denied.status_code == 404
 
 
-def test_supabase_access_token_checks_issuer_audience_and_expiry(monkeypatch):
-    monkeypatch.setenv("SUPABASE_URL", "https://example.supabase.co")
-    secret = "test-only-signing-secret-with-32-bytes"
-    monkeypatch.setenv("SUPABASE_JWT_SECRET", secret)
-    user_id = uuid4()
-    now = datetime.now(timezone.utc)
-    claims = {
-        "sub": str(user_id),
-        "aud": "authenticated",
-        "iss": "https://example.supabase.co/auth/v1",
-        "exp": now + timedelta(minutes=5),
-        "iat": now,
-        "email": "planner@example.test",
-        "user_metadata": {"full_name": "Planner"},
-    }
-
-    token = jwt.encode(claims, secret, algorithm="HS256")
-    user = verify_access_token(token)
-    assert user.id == user_id
-    assert user.email == "planner@example.test"
-    assert user.full_name == "Planner"
-
-    expired = jwt.encode(
-        {**claims, "exp": now - timedelta(minutes=1)},
-        secret,
-        algorithm="HS256",
-    )
-    with pytest.raises(ValueError, match="invalid or expired"):
-        verify_access_token(expired)
-
-
-def test_storage_uses_private_service_credentials_and_encodes_object_paths(
-    monkeypatch,
+def test_project_updates_during_generation_apply_all_fields_without_losing_status(
+    client,
 ):
-    monkeypatch.setenv("SUPABASE_URL", "https://example.supabase.co")
-    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "test-service-role")
-    monkeypatch.setenv("SUPABASE_STORAGE_BUCKET", "3D LAND")
-    requests = []
-
-    def respond(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        if request.method == "GET":
-            return httpx.Response(
-                200,
-                content=b"model-bytes",
-                headers={"content-type": "model/gltf-binary"},
-            )
-        return httpx.Response(200)
-
-    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
-        storage = SupabaseStorage(client)
-        storage.upload("user/project/layout 1.glb", b"model", "model/gltf-binary")
-        content, content_type = storage.download("user/project/layout 1.glb")
-        storage.delete(["user/project/layout 1.glb"])
-
-    assert content == b"model-bytes"
-    assert content_type == "model/gltf-binary"
-    assert requests[0].url.raw_path == (
-        b"/storage/v1/object/3D%20LAND/user/project/layout%201.glb"
+    access_token, owner_id = _guest(client)
+    headers = {"Authorization": f"Bearer {access_token}"}
+    project = client.post(
+        "/api/v1/projects",
+        headers=headers,
+        json={"name": "Before generation"},
+    ).json()
+    revision = repository.start_revision(
+        owner_id,
+        project["id"],
+        name="Before generation",
+        input_method="manual",
+        boundary={"area": 100.0},
+        analysis={},
+        preferences={},
     )
-    assert requests[2].url.raw_path == b"/storage/v1/object/3D%20LAND"
-    assert requests[0].headers["authorization"] == "Bearer test-service-role"
-    assert requests[2].method == "DELETE"
 
-
-def test_storage_reports_remote_failures(monkeypatch):
-    monkeypatch.setenv("SUPABASE_URL", "https://example.supabase.co")
-    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "test-service-role")
-    client = httpx.Client(
-        transport=httpx.MockTransport(lambda _: httpx.Response(500))
+    updated = client.patch(
+        f"/api/v1/projects/{project['id']}",
+        headers=headers,
+        json={"name": "Renamed during generation", "description": "Saved note"},
     )
-    with pytest.raises(StorageOperationError, match="HTTP 500"):
-        SupabaseStorage(client).upload("layout.glb", b"model", "model/gltf-binary")
-    client.close()
+
+    assert updated.status_code == 200
+    assert updated.json()["name"] == "Renamed during generation"
+    assert updated.json()["description"] == "Saved note"
+    assert updated.json()["status"] == "generating"
+    repository.fail_revision(
+        owner_id, project["id"], revision["id"], RuntimeError("test cleanup")
+    )
+
+
+def test_failed_new_revision_preserves_last_completed_layout(client):
+    access_token, owner_id = _guest(client)
+    headers = {"Authorization": f"Bearer {access_token}"}
+    project = client.post(
+        "/api/v1/projects",
+        headers=headers,
+        json={"name": "Revision history"},
+    ).json()
+    first_boundary = {"area": 100.0, "source": "first"}
+    first = repository.start_revision(
+        owner_id,
+        project["id"],
+        name="First layout",
+        input_method="manual",
+        boundary=first_boundary,
+        analysis={"revision": 1},
+        preferences={"plot_width": 10},
+    )
+    repository.complete_revision(
+        owner_id,
+        project["id"],
+        first["id"],
+        result={
+            "name": "First layout",
+            "area": 100.0,
+            "layout": {"plots": [], "common_areas": [], "buildable_area": 90.0},
+        },
+        model_bytes=b"first-model",
+        model_file_name="first.glb",
+        survey_csv=None,
+        analysis={"revision": 1},
+        preferences={"plot_width": 10},
+    )
+    second = repository.start_revision(
+        owner_id,
+        project["id"],
+        name="Failed second layout",
+        input_method="csv",
+        boundary={"area": 200.0, "source": "second"},
+        analysis={"revision": 2},
+        preferences={"plot_width": 15},
+    )
+    repository.fail_revision(
+        owner_id, project["id"], second["id"], RuntimeError("generation failed")
+    )
+
+    saved = client.get(
+        f"/api/v1/projects/{project['id']}", headers=headers
+    ).json()
+
+    assert saved["boundary"] == first_boundary
+    assert saved["latest_layout"]["id"] == first["id"]
+    assert saved["latest_layout"]["status"] == "completed"
