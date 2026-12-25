@@ -12,10 +12,11 @@ boundary and runtime environment.
 | --- | --- | --- | --- |
 | `GET` | `/` | None | `200`, backend identification JSON |
 | `GET` | `/health` | None | `200`, health JSON |
+| `GET` | `/ready` | None | `200` when the configured database accepts a query; otherwise `503` |
 | `POST` | `/api/v1/boundaries/validate` | JSON `BoundaryRequest` | `200`, `BoundaryValidationResult` JSON |
 | `POST` | `/api/v1/boundaries/upload` | Multipart form with `file` | `200`, `BoundaryValidationResult` JSON |
 | `POST` | `/api/v1/lands/classify` | JSON `LandClassificationRequest` | `200`, geometry-derived classes and features |
-| `POST` | `/api/v1/lands/recommendations` | JSON `LandGenerationRequest` with plot dimensions | `200`, classification, layout alternatives, and graphics-compatible recommendation |
+| `POST` | `/api/v1/lands/recommendations` | JSON `LandGenerationRequest` | `200`, classification, ranked layout alternatives, and graphics-compatible recommendation |
 | `POST` | `/api/v1/lands/compare-layouts` | Local-metre land boundary and at least two layout objects | `200`, validation, metrics, and ranking |
 | `POST` | `/api/v1/lands` | JSON `LandGenerationRequest` | `200`, `LandGenerationResult` JSON |
 | `POST` | `/api/v1/lands/upload` | Multipart form with `file` and optional generation/subdivision fields | `200`, `LandGenerationResult` JSON |
@@ -26,6 +27,22 @@ boundary and runtime environment.
 | `GET` | `/api/v1/planning/rule-sets/{rule_set}` | Rule-set identifier | `200`, rule-set document or `404` |
 | `GET` | `/api/v1/lands` | None | `200`, generated land/layout summaries |
 | `GET` | `/api/v1/lands/{land_id}` | Land ID in the path | `200`, stored layout JSON or `404` |
+| `GET` | `/api/v1/auth/me` | Bearer access token | `200`, authenticated profile |
+| `PATCH` | `/api/v1/auth/me` | Bearer access token and profile fields | `200`, updated profile |
+| `POST` | `/api/v1/projects` | Bearer access token and project details | `201`, created project |
+| `GET` | `/api/v1/projects` | Bearer access token and optional pagination | `200`, only the caller's projects |
+| `GET` | `/api/v1/projects/{project_id}` | Bearer access token | `200` for the owner; otherwise `404` |
+| `PATCH` | `/api/v1/projects/{project_id}` | Bearer access token and fields to update | `200` for the owner; otherwise `404` |
+| `DELETE` | `/api/v1/projects/{project_id}` | Bearer access token | `204` for the owner; otherwise `404` |
+| `GET` | `/api/v1/projects/{project_id}/assets` | Bearer access token | `200`, completed project asset metadata |
+| `GET` | `/api/v1/projects/{project_id}/assets/{asset_id}/download` | Bearer access token | `200`, authorized binary asset |
+| `GET` | `/api/v1/projects/{project_id}/layouts` | Bearer access token | `200`, saved layout versions |
+| `GET` | `/api/v1/projects/{project_id}/history` | Bearer access token | `200`, saved layout versions |
+| `GET` | `/api/v1/projects/{project_id}/layouts/{layout_id}` | Bearer access token | `200`, saved layout JSON and generation data |
+| `PATCH` | `/api/v1/projects/{project_id}/layouts/{layout_id}/select` | Bearer access token | `200`, selected completed layout |
+| `GET` | `/api/v1/projects/{project_id}/layouts/{layout_id}/recommendations` | Bearer access token | `200`, persisted recommendation records |
+| `GET` | `/api/v1/projects/{project_id}/layouts/{layout_id}/validations` | Bearer access token | `200`, persisted validation records |
+| `GET` | `/api/v1/projects/{project_id}/layouts/{layout_id}/model` | Bearer access token | `200`, authorized GLB model |
 
 FastAPI also provides its standard OpenAPI and interactive documentation
 routes.
@@ -44,6 +61,8 @@ can additionally include `land_id` and `name`.
 | `name` | String | No; generation only | `"Land Parcel"`; 1–200 characters. |
 | `plot_width` | Number or `null` | No | Requested plot width in metres. Must be supplied together with `plot_length`. |
 | `plot_length` | Number or `null` | No | Requested plot length in metres. Must be supplied together with `plot_width`. |
+| `planning_mode` | String or `null` | No | Omitted or `null` preserves legacy behavior: supplied dimensions generate a manual layout; no dimensions generate only the land model. `"automatic"` derives candidate dimensions and planning profiles when dimensions are omitted. `"professional"` requires both dimensions. `"boundary_only"` explicitly generates the land model without subdivision. |
+| `optimization_objective` | String | No | `"balanced_development"` (default), `"maximum_utilization"`, `"green_development"`, or `"premium_residential"`. Changes transparent objective scoring, not legal requirements. |
 | `requested_plot_count` | Integer or `null` | No | Optional maximum count; the geometry engine may return fewer when the land cannot fit it. |
 | `minimum_plot_count` | Integer or `null` | No | Rejects a recommendation when no candidate meets this minimum. |
 | `maximum_plot_count` | Integer or `null` | No | Caps generated plot count. |
@@ -70,10 +89,22 @@ to its polygon geometry implementation.
 `minimum_setback_distance`, `minimum_buildable_area`,
 `minimum_open_space_percentage`, `maximum_open_space_percentage`,
 `minimum_plot_count`, `maximum_plot_count`, `require_road_access`,
-`require_connected_roads`, and `road_access_tolerance`. Configured failures
-include individual errors and correction suggestions. These are caller-provided
-rules, not default or legally approved standards. The direct plot-count
-fields are also accepted for the land-generation and recommendation routes.
+`require_connected_roads`, and `road_access_tolerance`. The objective may also
+be supplied as `optimization_objective` metadata. Configured failures include
+individual errors and correction suggestions. These are caller-provided rules,
+not default or legally approved standards. The direct plot-count fields are
+also accepted for the land-generation and recommendation routes.
+
+Automatic planning derives a bounded set of candidate plot dimensions and
+road, setback, and open-space profiles from measured parcel extents when the
+caller explicitly selects `planning_mode: "automatic"` and omits those inputs.
+Up to 12 candidates are independently checked
+against geometry and configured constraints; up to three ranked alternatives
+are returned. Scale-derived candidates are explicitly labeled demonstration
+heuristics and are not government rules, legal advice, or a compliance
+finding. The balanced objective can use the existing ranker trained on
+synthetic geometry/objective labels; other objectives use documented utility
+weights and do not claim a learned model.
 
 **Illustrative request for `POST /api/v1/boundaries/validate` or
 `POST /api/v1/lands`:**
@@ -121,14 +152,50 @@ longitude,latitude
 `POST /api/v1/boundaries/upload` accepts only `file`.
 `POST /api/v1/lands/upload` accepts the same supported generation and
 subdivision fields as the JSON land request, represented as multipart text
-fields. This includes `land_id`, `name`, plot dimensions/count limits,
-`min_plot_area`, `max_plot_area`, road width, setback distance, open-space
-percentage, orientation, extrusion/building heights, land-use metadata, and
-`planning_constraints`. The latter must be a JSON-encoded object string, for
-example `{"minimum_plot_count":2,"require_road_access":true}`. Invalid JSON
-or constraint values return `422`.
+fields. This includes `land_id`, `name`, optional plot dimensions/count limits,
+`planning_mode`, `optimization_objective`, `min_plot_area`, `max_plot_area`,
+road width, setback distance, open-space percentage, orientation,
+extrusion/building heights, land-use metadata, and `planning_constraints`.
+The latter must be a JSON-encoded object string, for example
+`{"minimum_plot_count":2,"require_road_access":true}`. Invalid JSON or
+constraint values return `422`.
 The configured upload limit defaults to 10 MiB and can be changed with the
 positive integer environment variable `MAX_UPLOAD_SIZE_BYTES`.
+
+## Persistent project endpoints
+
+All `/api/v1/auth/*` and `/api/v1/projects/*` routes require a valid Supabase
+access token in `Authorization: Bearer <access-token>`. The Flutter app can
+obtain an anonymous guest session when Supabase public configuration is
+provided. Every project and asset query is scoped to the token's user ID;
+requests for another user's project or asset return `404` rather than exposing
+its existence.
+
+`POST /api/v1/projects` accepts `name` (required, 1–200 characters) and
+optional `description`, `location`, and `intended_land_use`. `PATCH` accepts
+the same fields. A project can be renamed, but its name cannot be set to null
+or blank. `GET /api/v1/projects` supports `page` (default 1) and `page_size`
+(default 20, maximum 100).
+
+`GET /api/v1/projects/{project_id}` returns the project summary, geographic
+and local boundary coordinates with CRS/projection metadata, geometry
+classification and metrics, planning preferences, and the latest layout
+summary. Retrieve the full saved layout through
+`GET /api/v1/projects/{project_id}/layouts/{layout_id}`; list versions through
+`/layouts` or `/history`. Recommendations and planning validations are
+available from their layout-specific subroutes.
+
+`GET /api/v1/projects/{project_id}/assets` returns completed asset metadata
+without exposing bucket names or object paths. Download a CSV or other
+persisted project asset with `/assets/{asset_id}/download`; GLB models also
+have the layout-specific `/model` route. These routes proxy through the
+backend and do not issue public or signed Storage URLs. A failed project
+deletion or storage cleanup returns an error instead of reporting success.
+
+`GET /health` is a liveness check only. `GET /ready` executes `SELECT 1`
+against the explicitly configured `DATABASE_URL`; it returns
+`{"status":"ready","database":"available"}` on success or `503` if the
+database is missing or unavailable. It never silently falls back to SQLite.
 
 ## Successful responses
 
@@ -141,6 +208,14 @@ positive integer environment variable `MAX_UPLOAD_SIZE_BYTES`.
   "message": "3D LAND backend is running."
 }
 ```
+
+### Readiness
+
+`GET /health` is a liveness check and does not imply database availability.
+`GET /ready` executes `SELECT 1` against the explicitly configured
+`DATABASE_URL`; it returns `{"status":"ready","database":"available"}` on
+success or `503` when the database is unconfigured or unavailable. It never
+falls back to SQLite.
 
 ### Health
 
@@ -166,6 +241,7 @@ Both boundary-validation endpoints (JSON and CSV upload) return
 | `units` | Literal string | `"meters"`. |
 | `local_coordinates` | Array of two-number arrays | Converted boundary coordinates in local metres. |
 | `boundary` | Array of two-number arrays | Same local-metre coordinates as `local_coordinates`, for graphics compatibility. |
+| `projection_metadata` | Object | Local CRS, geographic projection center, and translation offset needed to reverse the coordinate conversion. |
 
 **Illustrative validation response** (example measurements and coordinates are
 not guaranteed for a given input):
@@ -190,7 +266,17 @@ not guaranteed for a given input):
     [60.0, 40.0],
     [0.0, 40.0],
     [0.0, 0.0]
-  ]
+  ],
+  "projection_metadata": {
+    "method": "Azimuthal Equidistant",
+    "source_crs": "EPSG:4326",
+    "destination_crs": "<local Azimuthal Equidistant CRS>",
+    "center_longitude": 0.0002695,
+    "center_latitude": 0.0001812,
+    "local_units": "meters",
+    "origin_translation": "minimum projected X and Y shifted to zero",
+    "translation_offset_meters": [-30.0, -20.0]
+  }
 }
 ```
 
@@ -353,13 +439,16 @@ configuration receives a `400` on its preflight request; configured origins come
 
 The API accepts input coordinate pairs as `[longitude, latitude]` in
 geographic EPSG:4326, using WGS 84. The backend validates geographic ranges
-and polygon validity, then uses a local Azimuthal Equidistant projection in
-metres on the WGS 84 datum. Its center longitude and latitude are the
-arithmetic means of the submitted longitude and latitude values,
-respectively. The backend shifts projected coordinates so the minimum X and
-Y are zero. Returned coordinates and bounding-box values are therefore local
-metres, while `area` is square metres and `perimeter` is metres. The output
-`boundary` is the same local-metre ring as `local_coordinates`.
+and polygon validity, requires a closed ring with at least three unique
+vertices, and rejects boundaries crossing the antimeridian. It then uses a
+local Azimuthal Equidistant projection in metres on the WGS 84 datum, centered
+on the geographic polygon centroid. The backend shifts projected coordinates
+so the minimum X and Y are zero. `projection_metadata.destination_crs` records
+the local CRS and `translation_offset_meters` records the projected X/Y
+offset; add that offset before applying the inverse CRS transform to recover
+geographic coordinates. Returned coordinates and bounding-box values are
+local metres, while `area` is square metres and `perimeter` is metres. The
+output `boundary` is the same local-metre ring as `local_coordinates`.
 
 ## Frontend, backend, geometry, and graphics flow
 

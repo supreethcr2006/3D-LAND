@@ -70,6 +70,10 @@ For multiple plot layouts, the input contains:
   defaults to the assigned plot's height (the top surface). An explicit base
   elevation below the assigned plot height is rejected.
 
+All supplied polygons must already be valid. The loader rejects invalid land,
+plot, road, setback, building, and shared-area geometry instead of silently
+repairing it. Valid `MultiPolygon` shared areas retain all of their components.
+
 All coordinates use the local-metre coordinate system.
 
 ### Sample JSON files

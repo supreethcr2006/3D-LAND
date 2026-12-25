@@ -1,15 +1,13 @@
 import math
 from collections.abc import Sequence
-
-from shapely.geometry import Polygon
-from shapely.validation import explain_validity
+from typing import Any
 
 from app.coordinate_conversion import convert_geographic_to_local
 
 
 def validate_boundary(
     coordinates: Sequence[Sequence[float]],
-) -> dict[str, float | list[float] | str | list[list[float]]]:
+) -> dict[str, Any]:
 
     try:
         points = list(coordinates)
@@ -36,23 +34,10 @@ def validate_boundary(
 
             normalized_points.append((x, y))
 
-        geographic_polygon = Polygon(normalized_points)
-
     except ValueError:
         raise
     except (IndexError, OverflowError, TypeError) as error:
         raise ValueError("Malformed boundary coordinates.") from error
-
-    if geographic_polygon.is_empty:
-        raise ValueError("Boundary polygon must not be empty.")
-
-    if not geographic_polygon.is_valid:
-        raise ValueError(
-            f"Invalid boundary polygon: {explain_validity(geographic_polygon)}"
-        )
-
-    if geographic_polygon.area <= 0:
-        raise ValueError("Boundary polygon must have positive area.")
 
     # Convert geographic coordinates into local metres.
     converted = convert_geographic_to_local(normalized_points)
@@ -69,11 +54,12 @@ def validate_boundary(
         raise ValueError("Boundary measurements must be finite numbers.")
 
     return {
-    "area": area,
-    "perimeter": perimeter,
-    "bounding_box": bounding_box,
-    "coordinate_system": "local_meters",
-    "units": "meters",
-    "local_coordinates": local_coordinates,
-    "boundary": local_coordinates,
-}
+        "area": area,
+        "perimeter": perimeter,
+        "bounding_box": bounding_box,
+        "coordinate_system": "local_meters",
+        "units": "meters",
+        "local_coordinates": local_coordinates,
+        "boundary": local_coordinates,
+        "projection_metadata": converted["projection_metadata"],
+    }

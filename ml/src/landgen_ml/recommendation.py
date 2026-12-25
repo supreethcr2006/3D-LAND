@@ -24,6 +24,36 @@ FEATURE_DESCRIPTIONS = {
     "boundary_fit": "Measured fit of the layout against the remaining boundary.",
     "layout_compactness": "Compactness of the generated plot arrangement.",
 }
+OBJECTIVE_WEIGHTS = {
+    "balanced_development": FEATURE_WEIGHTS,
+    "maximum_utilization": {
+        "plot_utilization": 0.35,
+        "road_area_efficiency": 0.20,
+        "open_space_fit": 0.05,
+        "requested_plot_count_achievement": 0.20,
+        "plot_dimension_suitability": 0.05,
+        "boundary_fit": 0.075,
+        "layout_compactness": 0.075,
+    },
+    "green_development": {
+        "plot_utilization": 0.10,
+        "road_area_efficiency": 0.05,
+        "open_space_fit": 0.40,
+        "requested_plot_count_achievement": 0.05,
+        "plot_dimension_suitability": 0.05,
+        "boundary_fit": 0.15,
+        "layout_compactness": 0.20,
+    },
+    "premium_residential": {
+        "plot_utilization": 0.10,
+        "road_area_efficiency": 0.05,
+        "open_space_fit": 0.05,
+        "requested_plot_count_achievement": 0.05,
+        "plot_dimension_suitability": 0.35,
+        "boundary_fit": 0.20,
+        "layout_compactness": 0.20,
+    },
+}
 
 
 def _number(candidate: dict[str, Any], key: str, *, minimum: float = 0.0) -> float:
@@ -42,8 +72,13 @@ def _bounded_score(value: float) -> float:
     return max(0.0, min(1.0, value))
 
 
-def extract_candidate_features(candidate: dict[str, Any]) -> dict[str, float]:
+def extract_candidate_features(
+    candidate: dict[str, Any],
+    optimization_objective: str = "balanced_development",
+) -> dict[str, float]:
     """Derive comparable preference scores from one backend-validated candidate."""
+    if optimization_objective not in OBJECTIVE_WEIGHTS:
+        raise ValueError("Unsupported planning optimization objective.")
     if candidate.get("is_valid") is not True:
         raise ValueError("Only independently validated candidates can be scored.")
 
@@ -91,7 +126,7 @@ def extract_candidate_features(candidate: dict[str, Any]) -> dict[str, float]:
     open_space_error = abs(achieved_open_space - requested_open_space) / 100.0
     plot_and_road_area = plot_area + road_area
 
-    return {
+    features = {
         "plot_utilization": (
             _bounded_score(plot_area / available_area)
             if available_area > 0
@@ -108,24 +143,42 @@ def extract_candidate_features(candidate: dict[str, Any]) -> dict[str, float]:
         "boundary_fit": _bounded_score(boundary_fit),
         "layout_compactness": _bounded_score(layout_compactness),
     }
+    if optimization_objective == "green_development":
+        features["open_space_fit"] = _bounded_score(achieved_open_space / 100.0)
+    elif optimization_objective == "premium_residential":
+        features["plot_dimension_suitability"] = _bounded_score(
+            plot_area / land_area * 10.0
+        )
+    return features
 
 
-def score_candidate(candidate: dict[str, Any]) -> dict[str, Any]:
+def score_candidate(
+    candidate: dict[str, Any],
+    optimization_objective: str = "balanced_development",
+) -> dict[str, Any]:
     """Return a bounded weighted utility score and its interpretable features."""
-    features = extract_candidate_features(candidate)
-    score = sum(FEATURE_WEIGHTS[name] * features[name] for name in FEATURE_WEIGHTS)
+    if optimization_objective not in OBJECTIVE_WEIGHTS:
+        raise ValueError("Unsupported planning optimization objective.")
+    features = extract_candidate_features(candidate, optimization_objective)
+    weights = OBJECTIVE_WEIGHTS[optimization_objective]
+    score = sum(weights[name] * features[name] for name in weights)
     return {
         "score": float(score),
         "features": features,
-        "feature_weights": FEATURE_WEIGHTS.copy(),
+        "optimization_objective": optimization_objective,
+        "feature_weights": weights.copy(),
         "feature_descriptions": FEATURE_DESCRIPTIONS.copy(),
     }
 
 
-def _score_explanation(learned_model: dict[str, Any] | None) -> dict[str, Any]:
+def _score_explanation(
+    learned_model: dict[str, Any] | None,
+    optimization_objective: str,
+) -> dict[str, Any]:
     result = {
         "feature_descriptions": FEATURE_DESCRIPTIONS.copy(),
-        "utility_feature_weights": FEATURE_WEIGHTS.copy(),
+        "optimization_objective": optimization_objective,
+        "utility_feature_weights": OBJECTIVE_WEIGHTS[optimization_objective].copy(),
     }
     if learned_model is None:
         result["score_explanation"] = (
@@ -157,8 +210,11 @@ def _legacy_baseline_rank(candidate: dict[str, Any]) -> tuple[float, float, floa
 def recommend_orientation(
     candidate_metrics: dict[str, dict[str, Any]],
     model_path=None,
+    optimization_objective: str = "balanced_development",
 ) -> dict[str, Any]:
     """Choose the highest-scoring valid candidate; utility never relaxes validation."""
+    if optimization_objective not in OBJECTIVE_WEIGHTS:
+        raise ValueError("Unsupported planning optimization objective.")
     if not {"normal", "rotated"}.issubset(candidate_metrics):
         raise ValueError("Both normal and rotated candidates are required.")
 
@@ -171,7 +227,9 @@ def recommend_orientation(
         raise ValueError("No independently validated layout candidate is available.")
 
     candidate_scores = {
-        orientation: score_candidate(candidate_metrics[orientation])
+        orientation: score_candidate(
+            candidate_metrics[orientation], optimization_objective
+        )
         for orientation in valid_orientations
     }
     baseline_orientation = max(
@@ -185,7 +243,11 @@ def recommend_orientation(
         predict_pairwise_probability,
     )
 
-    learned_model = load_ranker_model(model_path)
+    learned_model = (
+        load_ranker_model(model_path)
+        if optimization_objective == "balanced_development"
+        else None
+    )
     if learned_model is not None and {"normal", "rotated"}.issubset(
         set(valid_orientations)
     ):
@@ -207,7 +269,7 @@ def recommend_orientation(
             else 1.0 - normal_probability
         )
         return {
-            **_score_explanation(learned_model),
+            **_score_explanation(learned_model, optimization_objective),
             "method": "trained_pairwise_logistic_regression",
             "model_status": "trained_on_synthetic_geometry_objective_labels",
             "training_status": "synthetic_geometry_training_only",
@@ -237,13 +299,28 @@ def recommend_orientation(
     if learned_model is not None:
         selected_orientation = valid_orientations[0]
         return {
-            **_score_explanation(learned_model),
-            "method": "single_valid_candidate_gate",
-            "model_status": "trained_on_synthetic_geometry_objective_labels",
-            "training_status": "synthetic_geometry_training_only",
+            **_score_explanation(learned_model, optimization_objective),
+            "method": (
+                "single_valid_candidate_gate"
+                if optimization_objective == "balanced_development"
+                else "objective_weighted_utility"
+            ),
+            "model_status": (
+                "trained_on_synthetic_geometry_objective_labels"
+                if optimization_objective == "balanced_development"
+                else "not_used_objective_specific_weights"
+            ),
+            "training_status": (
+                "synthetic_geometry_training_only"
+                if optimization_objective == "balanced_development"
+                else "objective_weighted_no_objective_specific_model"
+            ),
             "training_limitations": (
                 "The model was trained on synthetic valid geometry and "
                 "optimization-objective labels, not planner-reviewed preferences."
+                if optimization_objective == "balanced_development"
+                else "This objective uses documented transparent utility weights; "
+                "no objective-specific planner-reviewed model is available."
             ),
             "predicted_orientation": selected_orientation,
             "rotated_probability": None,
@@ -289,10 +366,22 @@ def recommend_orientation(
     )
 
     return {
-        **_score_explanation(None),
-        "method": "transparent_multi_objective_candidate_ranker",
-        "model_status": "utility_ranker",
-        "training_status": "not_trained_no_reviewed_labels",
+        **_score_explanation(None, optimization_objective),
+        "method": (
+            "transparent_multi_objective_candidate_ranker"
+            if optimization_objective == "balanced_development"
+            else "objective_weighted_utility"
+        ),
+        "model_status": (
+            "utility_ranker"
+            if optimization_objective == "balanced_development"
+            else "not_used_objective_specific_weights"
+        ),
+        "training_status": (
+            "not_trained_no_reviewed_labels"
+            if optimization_objective == "balanced_development"
+            else "objective_weighted_no_objective_specific_model"
+        ),
         "predicted_orientation": selected_orientation,
         "rotated_probability": None,
         "baseline_method": "legacy_valid_candidate_lexicographic_rank",

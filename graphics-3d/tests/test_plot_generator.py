@@ -56,6 +56,29 @@ def test_load_multiple_plots_and_roads():
     assert len(layout["roads"]) == 2
 
 
+def test_load_rejects_invalid_plot_geometry_without_repairing(tmp_path):
+    invalid_plot = {
+        "plot_id": "PLOT_INVALID",
+        "boundary": [[0, 0], [10, 10], [0, 10], [10, 0], [0, 0]],
+    }
+    layout = _building_layout([], plots=[invalid_plot])
+
+    with pytest.raises(ValueError, match="Invalid plot geometry"):
+        load_layout_data(_write_layout(tmp_path, layout))
+
+
+def test_load_rejects_invalid_land_boundary_without_repairing(tmp_path):
+    layout = {
+        "coordinate_system": "local_meters",
+        "units": "meters",
+        "land_boundary": [[0, 0], [10, 10], [0, 10], [10, 0], [0, 0]],
+        "plots": [],
+    }
+
+    with pytest.raises(ValueError, match="Invalid land boundary"):
+        load_layout_data(_write_layout(tmp_path, layout))
+
+
 def test_plot_boundary_sits_on_top_of_plot_surface():
     layout = load_layout_data(SAMPLE_FILE)
     plot = layout["plots"][0]

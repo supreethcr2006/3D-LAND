@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
+import 'auth_session_service.dart';
+
 class LandApiException implements Exception {
   const LandApiException(this.message);
 
@@ -15,12 +17,14 @@ class LandApiException implements Exception {
 
 class LandPlanningRequirements {
   const LandPlanningRequirements({
-    required this.plotWidth,
-    required this.plotLength,
+    this.plotWidth,
+    this.plotLength,
     this.roadWidth = 4,
     this.setbackDistance = 1,
     this.openSpacePercentage = 10,
     this.preferredOrientation = 'auto',
+    this.planningMode = 'automatic',
+    this.optimizationObjective = 'balanced_development',
     this.extrusionHeight = 0.5,
     this.buildingHeight,
     this.requestedPlotCount,
@@ -34,12 +38,14 @@ class LandPlanningRequirements {
     this.planningConstraints,
   });
 
-  final double plotWidth;
-  final double plotLength;
+  final double? plotWidth;
+  final double? plotLength;
   final double roadWidth;
   final double setbackDistance;
   final double openSpacePercentage;
   final String preferredOrientation;
+  final String planningMode;
+  final String optimizationObjective;
   final double extrusionHeight;
   final double? buildingHeight;
   final int? requestedPlotCount;
@@ -52,13 +58,18 @@ class LandPlanningRequirements {
   final double? maxPlotArea;
   final Map<String, Object?>? planningConstraints;
 
+  bool get _derivePlanningProfiles =>
+      planningMode == 'automatic' && plotWidth == null && plotLength == null;
+
   Map<String, Object?> toJson() => {
-    'plot_width': plotWidth,
-    'plot_length': plotLength,
-    'road_width': roadWidth,
-    'setback_distance': setbackDistance,
-    'open_space_percentage': openSpacePercentage,
+    if (plotWidth case final width?) 'plot_width': width,
+    if (plotLength case final length?) 'plot_length': length,
+    if (!_derivePlanningProfiles) 'road_width': roadWidth,
+    if (!_derivePlanningProfiles) 'setback_distance': setbackDistance,
+    if (!_derivePlanningProfiles) 'open_space_percentage': openSpacePercentage,
     'preferred_orientation': preferredOrientation,
+    'planning_mode': planningMode,
+    'optimization_objective': optimizationObjective,
     'extrusion_height': extrusionHeight,
     'planning_area': planningArea,
     if (buildingHeight case final height?) 'building_height': height,
@@ -79,26 +90,31 @@ class LandPlanningRequirements {
         MapEntry(key, value is Map ? jsonEncode(value) : value.toString()),
   );
 
-  LandPlanningRequirements copyWith({String? preferredOrientation}) =>
-      LandPlanningRequirements(
-        plotWidth: plotWidth,
-        plotLength: plotLength,
-        roadWidth: roadWidth,
-        setbackDistance: setbackDistance,
-        openSpacePercentage: openSpacePercentage,
-        preferredOrientation: preferredOrientation ?? this.preferredOrientation,
-        extrusionHeight: extrusionHeight,
-        buildingHeight: buildingHeight,
-        requestedPlotCount: requestedPlotCount,
-        landType: landType,
-        governmentRuleSet: governmentRuleSet,
-        planningArea: planningArea,
-        minimumPlotCount: minimumPlotCount,
-        maximumPlotCount: maximumPlotCount,
-        minPlotArea: minPlotArea,
-        maxPlotArea: maxPlotArea,
-        planningConstraints: planningConstraints,
-      );
+  LandPlanningRequirements copyWith({
+    String? preferredOrientation,
+    String? planningMode,
+    String? optimizationObjective,
+  }) => LandPlanningRequirements(
+    plotWidth: plotWidth,
+    plotLength: plotLength,
+    roadWidth: roadWidth,
+    setbackDistance: setbackDistance,
+    openSpacePercentage: openSpacePercentage,
+    preferredOrientation: preferredOrientation ?? this.preferredOrientation,
+    planningMode: planningMode ?? this.planningMode,
+    optimizationObjective: optimizationObjective ?? this.optimizationObjective,
+    extrusionHeight: extrusionHeight,
+    buildingHeight: buildingHeight,
+    requestedPlotCount: requestedPlotCount,
+    landType: landType,
+    governmentRuleSet: governmentRuleSet,
+    planningArea: planningArea,
+    minimumPlotCount: minimumPlotCount,
+    maximumPlotCount: maximumPlotCount,
+    minPlotArea: minPlotArea,
+    maxPlotArea: maxPlotArea,
+    planningConstraints: planningConstraints,
+  );
 }
 
 class LandGenerationResult {
@@ -111,6 +127,9 @@ class LandGenerationResult {
     required this.modelDownloadUrl,
     required this.classification,
     this.layout,
+    this.projectId,
+    this.layoutId,
+    this.layoutVersion,
   });
 
   final double area;
@@ -121,6 +140,9 @@ class LandGenerationResult {
   final String modelDownloadUrl;
   final Map<String, dynamic> classification;
   final Map<String, dynamic>? layout;
+  final String? projectId;
+  final String? layoutId;
+  final int? layoutVersion;
 
   List<Map<String, dynamic>> get plots => _mapList(layout?['plots'], 'plots');
 
@@ -162,6 +184,9 @@ class LandGenerationResult {
           : layoutValue == null
           ? null
           : throw const FormatException('Invalid "layout".'),
+      projectId: _optionalString(json['project_id'], 'project_id'),
+      layoutId: _optionalString(json['layout_id'], 'layout_id'),
+      layoutVersion: _optionalInt(json['layout_version'], 'layout_version'),
     );
     if (result.layout != null) {
       result.plots;
@@ -174,15 +199,82 @@ class LandGenerationResult {
   }
 }
 
+class LandProject {
+  const LandProject({
+    required this.id,
+    required this.name,
+    required this.status,
+    this.description,
+    this.location,
+    this.intendedLandUse,
+  });
+
+  final String id;
+  final String name;
+  final String status;
+  final String? description;
+  final String? location;
+  final String? intendedLandUse;
+
+  factory LandProject.fromJson(Map<String, dynamic> json) => LandProject(
+    id: _string(json['id'], 'project id'),
+    name: _string(json['name'], 'project name'),
+    status: _string(json['status'], 'project status'),
+    description: _nullableString(json['description'], 'project description'),
+    location: _nullableString(json['location'], 'project location'),
+    intendedLandUse: _nullableString(
+      json['intended_land_use'],
+      'intended_land_use',
+    ),
+  );
+}
+
+class LandProjectAsset {
+  const LandProjectAsset({
+    required this.id,
+    required this.fileType,
+    required this.fileName,
+    required this.fileSize,
+    required this.contentType,
+    this.layoutId,
+  });
+
+  final String id;
+  final String? layoutId;
+  final String fileType;
+  final String fileName;
+  final int fileSize;
+  final String contentType;
+
+  factory LandProjectAsset.fromJson(Map<String, dynamic> json) {
+    final size = json['file_size'];
+    if (size is! int || size < 0) {
+      throw const FormatException('Invalid project asset file size.');
+    }
+    return LandProjectAsset(
+      id: _string(json['id'], 'asset id'),
+      layoutId: _optionalString(json['layout_id'], 'asset layout id'),
+      fileType: _string(json['file_type'], 'asset file type'),
+      fileName: _string(json['file_name'], 'asset file name'),
+      fileSize: size,
+      contentType: _string(json['content_type'], 'asset content type'),
+    );
+  }
+}
+
 class LandApiService {
   LandApiService({
     http.Client? client,
     Uri? baseUri,
+    Future<String?> Function()? accessTokenProvider,
+    bool autoCreateProjects = false,
     Duration requestTimeout = const Duration(seconds: 30),
     Duration generationTimeout = const Duration(seconds: 150),
     Duration downloadTimeout = const Duration(seconds: 120),
   }) : _client = client ?? http.Client(),
        _baseUri = baseUri ?? configuredBaseUri,
+       _accessTokenProvider = accessTokenProvider,
+       _autoCreateProjects = autoCreateProjects,
        _requestTimeout = requestTimeout,
        _generationTimeout = generationTimeout,
        _downloadTimeout = downloadTimeout;
@@ -209,10 +301,15 @@ class LandApiService {
     return Uri.parse('http://localhost:8000');
   }
 
-  static final instance = LandApiService();
+  static final instance = LandApiService(
+    accessTokenProvider: AuthSessionService.instance.getAccessToken,
+    autoCreateProjects: true,
+  );
 
   final http.Client _client;
   final Uri _baseUri;
+  final Future<String?> Function()? _accessTokenProvider;
+  final bool _autoCreateProjects;
   final Duration _requestTimeout;
   final Duration _generationTimeout;
   final Duration _downloadTimeout;
@@ -221,11 +318,20 @@ class LandApiService {
     required List<List<double>> coordinates,
     required String name,
     required LandPlanningRequirements requirements,
+    String? projectId,
+    String? inputMethod,
   }) async {
+    final resolvedProjectId = await _projectForGeneration(
+      name,
+      projectId,
+      requirements.landType,
+    );
     final response = await _postJson('/api/v1/lands', {
       ..._geographicCoordinates(coordinates),
       'name': name,
       ...requirements.toJson(),
+      if (resolvedProjectId != null) 'project_id': resolvedProjectId,
+      if (inputMethod != null) 'input_method': inputMethod,
     }, timeout: _generationTimeout);
     return _parseGenerationResponse(response);
   }
@@ -256,10 +362,12 @@ class LandApiService {
     required String name,
     required LandPlanningRequirements requirements,
     String? landId,
+    String? projectId,
   }) async {
     final response = await _postJson('/api/v1/lands/recommendations', {
       ..._geographicCoordinates(coordinates),
       if (landId != null) 'land_id': landId,
+      if (projectId != null) 'project_id': projectId,
       'name': name,
       ...requirements.toJson(),
     }, timeout: _generationTimeout);
@@ -270,12 +378,16 @@ class LandApiService {
     required List<List<double>> landBoundary,
     required Map<String, dynamic> layout,
     Map<String, Object?>? planningConstraints,
+    String? projectId,
+    String? layoutId,
   }) async {
     final response = await _postJson('/api/v1/planning/validate-layout', {
       'land_boundary': landBoundary,
       'coordinate_system': 'local_meters',
       'units': 'meters',
       'layout': layout,
+      if (projectId != null) 'project_id': projectId,
+      if (layoutId != null) 'layout_id': layoutId,
       if (planningConstraints != null)
         'planning_constraints': planningConstraints,
     });
@@ -286,12 +398,14 @@ class LandApiService {
     required List<List<double>> landBoundary,
     required List<Map<String, dynamic>> layouts,
     Map<String, Object?>? planningConstraints,
+    String? projectId,
   }) async {
     final response = await _postJson('/api/v1/lands/compare-layouts', {
       'land_boundary': landBoundary,
       'coordinate_system': 'local_meters',
       'units': 'meters',
       'layouts': layouts,
+      if (projectId != null) 'project_id': projectId,
       if (planningConstraints != null)
         'planning_constraints': planningConstraints,
     });
@@ -329,18 +443,166 @@ class LandApiService {
     required Uint8List bytes,
     required String name,
     required LandPlanningRequirements requirements,
+    String? projectId,
   }) async {
+    final resolvedProjectId = await _projectForGeneration(
+      name,
+      projectId,
+      requirements.landType,
+    );
     final request =
         http.MultipartRequest('POST', _baseUri.resolve('/api/v1/lands/upload'))
           ..fields['name'] = name
           ..headers['accept'] = 'application/json'
           ..fields.addAll(requirements.toMultipartFields())
+          ..fields.addAll({
+            if (resolvedProjectId != null) 'project_id': resolvedProjectId,
+          })
           ..files.add(
             http.MultipartFile.fromBytes('file', bytes, filename: filename),
           );
     final streamedResponse = await _sendMultipart(request);
     final response = await _readResponseBody(streamedResponse);
     return _parseGenerationResponse(response);
+  }
+
+  Future<String?> _projectForGeneration(
+    String name,
+    String? projectId,
+    String? intendedLandUse,
+  ) async {
+    if (projectId != null || !_autoCreateProjects) return projectId;
+    final token = await _accessTokenProvider?.call();
+    if (token == null) return null;
+    final project = await createProject(
+      name: name,
+      intendedLandUse: intendedLandUse,
+    );
+    return project.id;
+  }
+
+  Future<LandProject> createProject({
+    required String name,
+    String? description,
+    String? location,
+    String? intendedLandUse,
+  }) async {
+    final response = await _postJson('/api/v1/projects', {
+      'name': name,
+      if (description != null) 'description': description,
+      if (location != null) 'location': location,
+      if (intendedLandUse != null) 'intended_land_use': intendedLandUse,
+    });
+    return LandProject.fromJson(_parseObjectResponse(response));
+  }
+
+  Future<List<LandProject>> listProjects() async {
+    final response = await _get('/api/v1/projects');
+    final body = _parseObjectResponse(response);
+    final values = body['projects'];
+    if (values is! List) {
+      throw const LandApiException('Invalid project list returned by backend.');
+    }
+    try {
+      return values
+          .map(
+            (value) => value is Map
+                ? LandProject.fromJson(Map<String, dynamic>.from(value))
+                : throw const FormatException('Invalid project record.'),
+          )
+          .toList(growable: false);
+    } on FormatException catch (error) {
+      throw LandApiException('Invalid project response: ${error.message}');
+    }
+  }
+
+  Future<Map<String, dynamic>> getProject(String projectId) async {
+    final response = await _get(
+      '/api/v1/projects/${Uri.encodeComponent(projectId)}',
+    );
+    return _parseObjectResponse(response);
+  }
+
+  Future<List<LandProjectAsset>> listProjectAssets(String projectId) async {
+    final response = await _get(
+      '/api/v1/projects/${Uri.encodeComponent(projectId)}/assets',
+    );
+    final body = _parseObjectResponse(response);
+    final values = body['assets'];
+    if (values is! List) {
+      throw const LandApiException(
+        'Invalid project assets returned by backend.',
+      );
+    }
+    try {
+      return values
+          .map(
+            (value) => value is Map
+                ? LandProjectAsset.fromJson(Map<String, dynamic>.from(value))
+                : throw const FormatException('Invalid project asset record.'),
+          )
+          .toList(growable: false);
+    } on FormatException catch (error) {
+      throw LandApiException(
+        'Invalid project asset response: ${error.message}',
+      );
+    }
+  }
+
+  Future<Uint8List> downloadProjectAsset(
+    String projectId,
+    String assetId,
+  ) async {
+    final response = await _getUri(
+      _baseUri.resolve(
+        '/api/v1/projects/${Uri.encodeComponent(projectId)}/assets/'
+        '${Uri.encodeComponent(assetId)}/download',
+      ),
+      timeout: _downloadTimeout,
+    );
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw _errorFromResponse(response);
+    }
+    return response.bodyBytes;
+  }
+
+  Future<LandGenerationResult> getProjectLayout(
+    String projectId,
+    String layoutId,
+  ) async {
+    final response = await _get(
+      '/api/v1/projects/${Uri.encodeComponent(projectId)}/layouts/'
+      '${Uri.encodeComponent(layoutId)}',
+    );
+    return _parseGenerationResponse(response);
+  }
+
+  Future<void> deleteProject(String projectId) async {
+    final token = await _accessTokenProvider?.call();
+    try {
+      final response = await _client
+          .delete(
+            _baseUri.resolve(
+              '/api/v1/projects/${Uri.encodeComponent(projectId)}',
+            ),
+            headers: {
+              'accept': 'application/json',
+              if (token != null) 'authorization': 'Bearer $token',
+            },
+          )
+          .timeout(_requestTimeout);
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw _errorFromResponse(response);
+      }
+    } on TimeoutException {
+      throw LandApiException(
+        'Backend request timed out after ${_requestTimeout.inSeconds} seconds.',
+      );
+    } on http.ClientException catch (error) {
+      throw LandApiException(
+        'Could not connect to the backend: ${error.message}',
+      );
+    }
   }
 
   Future<Uint8List> downloadModel(String modelDownloadUrl) async {
@@ -408,26 +670,38 @@ class LandApiService {
     String path,
     Map<String, Object?> body, {
     Duration? timeout,
-  }) => _sendWithTimeout(
-    _client.post(
-      _baseUri.resolve(path),
-      headers: const {
-        'accept': 'application/json',
-        'content-type': 'application/json',
-      },
-      body: jsonEncode(body),
-    ),
-    timeout ?? _requestTimeout,
-  );
+  }) async {
+    final token = await _accessTokenProvider?.call();
+    return _sendWithTimeout(
+      _client.post(
+        _baseUri.resolve(path),
+        headers: {
+          'accept': 'application/json',
+          'content-type': 'application/json',
+          if (token != null) 'authorization': 'Bearer $token',
+        },
+        body: jsonEncode(body),
+      ),
+      timeout ?? _requestTimeout,
+    );
+  }
 
   Future<http.Response> _get(String path) =>
       _getUri(_baseUri.resolve(path), timeout: _requestTimeout);
 
-  Future<http.Response> _getUri(Uri uri, {required Duration timeout}) =>
-      _sendWithTimeout(
-        _client.get(uri, headers: const {'accept': 'application/json'}),
-        timeout,
-      );
+  Future<http.Response> _getUri(Uri uri, {required Duration timeout}) async {
+    final token = await _accessTokenProvider?.call();
+    return _sendWithTimeout(
+      _client.get(
+        uri,
+        headers: {
+          'accept': 'application/json',
+          if (token != null) 'authorization': 'Bearer $token',
+        },
+      ),
+      timeout,
+    );
+  }
 
   Future<http.Response> _sendWithTimeout(
     Future<http.Response> response,
@@ -449,6 +723,8 @@ class LandApiService {
   Future<http.StreamedResponse> _sendMultipart(
     http.MultipartRequest request,
   ) async {
+    final token = await _accessTokenProvider?.call();
+    if (token != null) request.headers['authorization'] = 'Bearer $token';
     try {
       return await _client.send(request).timeout(_generationTimeout);
     } on TimeoutException {
@@ -506,6 +782,13 @@ class LandApiService {
         if (!{'http', 'https'}.contains(uri.scheme) || !uri.hasAuthority) {
           throw const FormatException('Expected an HTTP(S) URL.');
         }
+        if (uri.scheme != _baseUri.scheme ||
+            uri.host != _baseUri.host ||
+            uri.port != _baseUri.port) {
+          throw const FormatException(
+            'Model URL must use the configured backend origin.',
+          );
+        }
         return uri;
       }
       return _baseUri.resolveUri(uri);
@@ -523,6 +806,23 @@ double _number(Object? value, String field) {
 String _string(Object? value, String field) {
   if (value is String && value.isNotEmpty) return value;
   throw FormatException('Missing or invalid "$field".');
+}
+
+String? _optionalString(Object? value, String field) {
+  if (value == null) return null;
+  return _string(value, field);
+}
+
+String? _nullableString(Object? value, String field) {
+  if (value == null) return null;
+  if (value is String) return value;
+  throw FormatException('Invalid "$field".');
+}
+
+int? _optionalInt(Object? value, String field) {
+  if (value == null) return null;
+  if (value is int) return value;
+  throw FormatException('Invalid "$field".');
 }
 
 List<List<double>> _coordinateList(Object? value) {

@@ -9,6 +9,7 @@ from typing import Any
 from shapely.geometry import GeometryCollection, Polygon, shape
 from shapely.errors import GEOSException
 from shapely.ops import unary_union
+from shapely.strtree import STRtree
 
 from app.planning_rules import validate_configurable_constraints
 from app.subdivision import _validated_land
@@ -253,10 +254,16 @@ def compare_layouts(
                 errors.append(f"{plot_id} overlaps setback geometry.")
             if polygon.intersection(open_spaces).area > _AREA_TOLERANCE:
                 errors.append(f"{plot_id} overlaps open-space geometry.")
-        for first_index, (first_id, first) in enumerate(plots):
-            for second_id, second in plots[first_index + 1:]:
-                if first.intersection(second).area > _AREA_TOLERANCE:
-                    errors.append(f"{first_id} overlaps {second_id}.")
+        if plots:
+            tree = STRtree([polygon for _, polygon in plots])
+            for first_index, (first_id, first) in enumerate(plots):
+                for match in tree.query(first):
+                    second_index = int(match)
+                    if second_index <= first_index:
+                        continue
+                    second_id, second = plots[second_index]
+                    if first.intersection(second).area > _AREA_TOLERANCE:
+                        errors.append(f"{first_id} overlaps {second_id}.")
 
         land_geometry = land
         land_union = land

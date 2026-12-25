@@ -179,7 +179,8 @@ def assert_generated_layout_matches_glb(response, artifact_directories):
     ] + [
         max(mesh.bounds[1, axis] for mesh in road_meshes) for axis in (0, 1)
     ]
-    assert road_bounds == pytest.approx(list(road.bounds), abs=3e-5)
+    # GLB positions are float32, so allow one coordinate ULP at this extent.
+    assert road_bounds == pytest.approx(list(road.bounds), abs=6.2e-5)
 
     common_names = [
         name
