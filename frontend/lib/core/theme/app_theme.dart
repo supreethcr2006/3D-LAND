@@ -63,15 +63,15 @@ class AppearanceScope extends InheritedNotifier<AppearanceController> {
 class VinyasaColors {
   VinyasaColors._();
 
-  static const obsidian = Color(0xFF0E1214);
-  static const blackTitanium = Color(0xFF191D20);
-  static const smokedGlass = Color(0xFF262C30);
-  static const brushedSteel = Color(0xFF596269);
-  static const liquidSilver = Color(0xFFB9C0C5);
-  static const platinum = Color(0xFFE5E8EA);
+  static const obsidian = Color(0xFF0F1318);
+  static const blackTitanium = Color(0xFF191F26);
+  static const smokedGlass = Color(0xFF303A44);
+  static const brushedSteel = Color(0xFF67899F);
+  static const liquidSilver = Color(0xFFA3AFBA);
+  static const platinum = Color(0xFFE3E7EB);
   static const porcelain = Color(0xFFF5F5F3);
-  static const titaniumBlue = Color(0xFF4F8FEA);
-  static const glacialSteel = Color(0xFF74A9F2);
+  static const titaniumBlue = Color(0xFF67899F);
+  static const glacialSteel = Color(0xFFA3AFBA);
 
   static const darkSecondaryText = Color(0xFFC5CBD0);
   static const darkDisabled = Color(0xFF7B858B);
@@ -238,14 +238,14 @@ class AppTheme {
         : VinyasaColors.lightSecondaryText;
     return TextTheme(
       displaySmall: TextStyle(
-        fontFamily: 'Manrope',
-        fontFamilyFallback: const ['sans-serif'],
+        fontFamily: 'Georgia',
+        fontFamilyFallback: const ['serif', 'sans-serif'],
         color: color,
         fontWeight: FontWeight.w700,
       ),
       headlineMedium: TextStyle(
-        fontFamily: 'Manrope',
-        fontFamilyFallback: const ['sans-serif'],
+        fontFamily: 'Georgia',
+        fontFamilyFallback: const ['serif', 'sans-serif'],
         color: color,
         fontWeight: FontWeight.w700,
       ),
@@ -312,13 +312,15 @@ class AppTheme {
         foregroundColor: VinyasaColors.platinum,
         elevation: 0,
         centerTitle: false,
+        scrolledUnderElevation: 0,
+        surfaceTintColor: Colors.transparent,
       ),
       cardTheme: CardThemeData(
         color: VinyasaColors.blackTitanium,
         elevation: 2,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(VinyasaRadii.lg),
+          borderRadius: BorderRadius.circular(VinyasaRadii.md),
           side: const BorderSide(color: VinyasaColors.smokedGlass),
         ),
       ),

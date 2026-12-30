@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from shapely.geometry import Polygon, shape
+from shapely.geometry import Point, Polygon, shape
 from shapely.ops import unary_union
 from shapely.strtree import STRtree
 
@@ -53,6 +53,23 @@ def _geometry(value: Any, label: str, *, allow_empty: bool = False):
         raise ValueError(f"{label} must be a Polygon or MultiPolygon.")
     if not geometry.is_valid:
         raise ValueError(f"{label} geometry is invalid.")
+    return geometry
+
+
+def _line_geometry(value: Any, label: str):
+    if not isinstance(value, dict):
+        raise ValueError(f"{label} must be a GeoJSON line geometry.")
+    try:
+        geometry = shape(value)
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError(f"{label} has invalid GeoJSON geometry.") from error
+    if (
+        geometry.is_empty
+        or geometry.geom_type not in {"LineString", "MultiLineString"}
+        or not geometry.is_valid
+        or geometry.length <= 0
+    ):
+        raise ValueError(f"{label} must be a non-empty valid line geometry.")
     return geometry
 
 
@@ -216,6 +233,121 @@ def validate_layout_json(document: Any) -> dict[str, Any]:
             if not land.buffer(TOLERANCE).covers(road):
                 errors.append("Road extends outside the land boundary.")
 
+    road_network_value = document.get("road_network")
+    if road_network_value is not None:
+        if not isinstance(road_network_value, dict):
+            errors.append("Road network must be an object.")
+        else:
+            configuration = road_network_value.get("configuration")
+            preference = road_network_value.get("preference")
+            supported_networks = {
+                "adaptive",
+                "spine",
+                "grid",
+                "branching",
+                "loop",
+            }
+            if configuration not in supported_networks:
+                errors.append("Road-network configuration is unsupported.")
+            if preference not in supported_networks | {"auto"}:
+                errors.append("Road-network preference is unsupported.")
+            if road_network_value.get("connected") is not True:
+                errors.append("Road network must be marked connected.")
+            entrance = road_network_value.get("entrance")
+            if not isinstance(entrance, dict):
+                errors.append("Road network must identify a proposed entrance.")
+            else:
+                coordinates = entrance.get("coordinates")
+                try:
+                    if not isinstance(coordinates, (list, tuple)) or len(coordinates) != 2:
+                        raise ValueError("Road entrance must contain x and y.")
+                    entrance_point = Point(
+                        _finite_number(coordinates[0], "Road entrance x coordinate"),
+                        _finite_number(coordinates[1], "Road entrance y coordinate"),
+                    )
+                except (TypeError, ValueError):
+                    errors.append("Road entrance coordinates are invalid.")
+                else:
+                    if (
+                        entrance.get("status") != "proposed"
+                        or entrance.get("external_public_road_verified") is not False
+                    ):
+                        errors.append(
+                            "Road entrance must remain labeled proposed and unverified."
+                        )
+                    if (
+                        land.boundary.distance(entrance_point) > TOLERANCE
+                        or road is None
+                        or road.distance(entrance_point) > TOLERANCE
+                    ):
+                        errors.append(
+                            "Proposed entrance must lie on the land boundary and connect to the road network."
+                        )
+
+            segments = road_network_value.get("segments")
+            if not isinstance(segments, list) or not segments:
+                errors.append("Road network must contain road segments.")
+            else:
+                segment_geometries = []
+                supported_road_types = {
+                    "primary_access",
+                    "secondary",
+                    "cross",
+                }
+                for index, segment in enumerate(segments, start=1):
+                    if not isinstance(segment, dict):
+                        errors.append(f"Road segment {index} must be an object.")
+                        continue
+                    if (
+                        not isinstance(segment.get("road_id"), str)
+                        or not segment["road_id"].strip()
+                    ):
+                        errors.append(f"Road segment {index} is missing its ID.")
+                    if segment.get("road_type") not in supported_road_types:
+                        errors.append(f"Road segment {index} has an unsupported type.")
+                    width = _finite_number(
+                        segment.get("width"), f"Road segment {index} width"
+                    )
+                    if width <= 0:
+                        errors.append(f"Road segment {index} width must be positive.")
+                    segment_geometry = _geometry(
+                        segment.get("geometry"), f"Road segment {index}"
+                    )
+                    centerline = _line_geometry(
+                        segment.get("centerline"),
+                        f"Road segment {index} centerline",
+                    )
+                    if not land.buffer(TOLERANCE).covers(segment_geometry):
+                        errors.append(
+                            f"Road segment {index} extends outside the land boundary."
+                        )
+                    if centerline.distance(segment_geometry) > TOLERANCE:
+                        errors.append(
+                            f"Road segment {index} centerline is outside its road geometry."
+                        )
+                    reported_segment_area = _finite_number(
+                        segment.get("area"), f"Road segment {index} area"
+                    )
+                    if not math.isclose(
+                        reported_segment_area,
+                        segment_geometry.area,
+                        rel_tol=1e-7,
+                        abs_tol=TOLERANCE,
+                    ):
+                        errors.append(
+                            f"Road segment {index} area does not match its geometry."
+                        )
+                    segment_geometries.append(segment_geometry)
+
+                if segment_geometries:
+                    segment_union = unary_union(segment_geometries)
+                    if road is None or segment_union.symmetric_difference(road).area > TOLERANCE:
+                        errors.append(
+                            "Road segments do not match the generated road geometry."
+                        )
+                    if segment_union.geom_type != "Polygon":
+                        errors.append("Road segments must form one connected network.")
+
     setbacks = None
     setbacks_value = document.get("setbacks")
     if setbacks_value is not None:
@@ -265,6 +397,13 @@ def validate_layout_json(document: Any) -> dict[str, Any]:
 
     common_union = unary_union(common_areas) if common_areas else None
     for plot_id, polygon in plot_polygons:
+        if (
+            road is None
+            or road.is_empty
+            or polygon.boundary.intersection(road.boundary).length
+            <= TOLERANCE
+        ):
+            errors.append(f"{plot_id} has no direct road frontage.")
         if road is not None and polygon.intersection(road).area > TOLERANCE:
             errors.append(f"{plot_id} overlaps the road.")
         if setbacks is not None and polygon.intersection(setbacks).area > TOLERANCE:

@@ -187,6 +187,12 @@ class LandGenerationRequest(BoundaryRequest):
     min_plot_area: FiniteFloat | None = Field(default=None, ge=0, description="Minimum acceptable plot area.")
     max_plot_area: FiniteFloat | None = Field(default=None, ge=0, description="Maximum acceptable plot area.")
     road_width: FiniteFloat = Field(default=4.0, gt=0, description="Internal road width in metres.")
+    road_network_preference: Literal[
+        "auto", "adaptive", "spine", "grid", "branching", "loop"
+    ] = Field(
+        default="auto",
+        description="Preferred feasible internal circulation-network topology.",
+    )
     setback_distance: FiniteFloat = Field(default=1.0, ge=0, description="Setback distance in metres.")
     open_space_percentage: FiniteFloat = Field(default=10.0, ge=0, le=100, description="Percentage reserved for parks or open space.")
     preferred_orientation: Literal["auto", "normal", "rotated"] = Field(
@@ -268,6 +274,9 @@ class PlotCategory(BaseModel):
 class MixedPlotLayoutRequest(BoundaryRequest):
     categories: list[PlotCategory] = Field(min_length=1)
     road_width: FiniteFloat = Field(default=4.0, gt=0)
+    road_network_preference: Literal[
+        "auto", "adaptive", "spine", "grid", "branching", "loop"
+    ] = "auto"
     setback_distance: FiniteFloat = Field(default=1.0, ge=0)
     open_space_percentage: FiniteFloat = Field(default=10.0, ge=0, le=100)
     building_height: FiniteFloat | None = Field(

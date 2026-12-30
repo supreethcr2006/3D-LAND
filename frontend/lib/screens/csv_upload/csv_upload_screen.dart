@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/network/land_api_service.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/theme/vinyasa_components.dart';
 import '../../widgets/planning_rule_set_picker.dart';
 import '../results/land_results_screen.dart';
 
@@ -183,6 +184,14 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
       _setError('At least three boundary points are required.');
       return;
     }
+    final unique = <String>{};
+    for (final coordinate in parsedCoordinates) {
+      unique.add('${coordinate[0]},${coordinate[1]}');
+    }
+    if (unique.length != parsedCoordinates.length) {
+      _setError('Duplicate coordinates are not allowed.');
+      return;
+    }
 
     if (parsedCoordinates.first[0] != parsedCoordinates.last[0] ||
         parsedCoordinates.first[1] != parsedCoordinates.last[1]) {
@@ -193,8 +202,8 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
       points = parsedPoints;
       boundaryCoordinates = parsedCoordinates;
       isValid = true;
-
-      validationMessage = 'Coordinate rows parsed. The backend will validate the boundary and generate measurements.';
+      validationMessage =
+          'CSV parsed locally: ${parsedPoints.length} coordinate points. Backend validation will occur when generating the layout.';
     });
   }
 
@@ -300,6 +309,17 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
         .showSnackBar(SnackBar(content: Text(message)));
   }
 
+  void _removeFile() {
+    setState(() {
+      selectedFileName = null;
+      validationMessage = null;
+      points = [];
+      boundaryCoordinates = [];
+      isValid = false;
+      generationError = null;
+    });
+  }
+
   Widget _planningField(
     String label,
     TextEditingController controller, {
@@ -358,6 +378,7 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
     final palette = context.vinyasaPalette;
     final accent = Theme.of(context).colorScheme.primary;
     return Container(
+      key: const ValueKey('csv-coordinate-table'),
       width: double.infinity,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -425,6 +446,7 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
     final palette = context.vinyasaPalette;
     final accent = Theme.of(context).colorScheme.primary;
     return Container(
+      key: const ValueKey('csv-boundary-preview'),
       width: double.infinity,
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -490,9 +512,9 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
   Widget build(BuildContext context) {
     final palette = context.vinyasaPalette;
     final accent = Theme.of(context).colorScheme.primary;
-    return Scaffold(
+    final scaffold = Scaffold(
       key: const ValueKey('vinyasa-csv-upload'),
-      appBar: AppBar(title: const Text('Survey CSV Upload')),
+      appBar: AppBar(title: const Text('Survey upload')),
       body: SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(20),
@@ -500,7 +522,7 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Upload Survey Data',
+                'Import survey CSV',
                 style: TextStyle(
                   color: palette.foreground,
                   fontSize: 25,
@@ -509,7 +531,7 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
               ),
               const SizedBox(height: 8),
               Text(
-                'Import your land survey coordinates using a CSV file.',
+                'Import a longitude/latitude boundary file for land analysis.',
                 style: TextStyle(
                   color: palette.secondaryText,
                   fontSize: 14,
@@ -531,10 +553,14 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
                 ),
                 child: Column(
                   children: [
-                    Icon(Icons.cloud_upload_outlined, size: 65, color: accent),
+                    const Icon(
+                      Icons.description_outlined,
+                      size: 58,
+                      color: Color(0xFFA3AFBA),
+                    ),
                     const SizedBox(height: 18),
                     Text(
-                      'Choose Your Survey File',
+                      'Select your survey file',
                       style: TextStyle(
                         color: palette.foreground,
                         fontSize: 18,
@@ -555,9 +581,7 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
                     ElevatedButton.icon(
                       onPressed: isLoading ? null : _selectFile,
                       icon: const Icon(Icons.folder_open_rounded),
-                      label: Text(
-                        isLoading ? 'Reading File...' : 'Browse Files',
-                      ),
+                      label: Text(isLoading ? 'Reading file...' : 'Choose CSV'),
                       style: ElevatedButton.styleFrom(
                         backgroundColor: accent,
                         foregroundColor: Theme.of(context)
@@ -603,9 +627,14 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
                           style: TextStyle(color: palette.foreground),
                         ),
                       ),
-                      Icon(
-                        isValid ? Icons.check_circle : Icons.info_outline,
-                        color: isValid ? accent : palette.secondaryText,
+                      TextButton(
+                        onPressed: isLoading ? null : _selectFile,
+                        child: const Text('Replace'),
+                      ),
+                      IconButton(
+                        tooltip: 'Remove file',
+                        onPressed: isLoading ? null : _removeFile,
+                        icon: const Icon(Icons.close),
                       ),
                     ],
                   ),
@@ -634,6 +663,38 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
               ],
 
               if (isValid) ...[
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final desktop = constraints.maxWidth >= 900;
+                    final table = SizedBox(
+                      height: 320,
+                      child: SingleChildScrollView(
+                        child: _buildCoordinatePreview(),
+                      ),
+                    );
+                    final canvas = SizedBox(
+                      height: 320,
+                      child: _buildBoundaryVisualization(),
+                    );
+                    return desktop
+                        ? Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(child: table),
+                              const SizedBox(width: 16),
+                              Expanded(child: canvas),
+                            ],
+                          )
+                        : Column(
+                            children: [
+                              table,
+                              const SizedBox(height: 16),
+                              canvas,
+                            ],
+                          );
+                  },
+                ),
+                const SizedBox(height: 24),
                 Text(
                   'Subdivision requirements',
                   style: TextStyle(
@@ -811,9 +872,7 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : const Icon(Icons.view_in_ar),
-                    label: Text(
-                      isGenerating ? 'Generating...' : 'Generate Layout',
-                    ),
+                    label: Text(isGenerating ? 'Analyzing...' : 'Analyze land'),
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -823,20 +882,6 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
                   description:
                       '${points.length} coordinates parsed; backend measurements appear with generated results.',
                 ),
-                const SizedBox(height: 24),
-                _buildBoundaryVisualization(),
-                const SizedBox(height: 24),
-                Text(
-                  'Coordinate Preview',
-                  style: TextStyle(
-                    color: palette.foreground,
-                    fontSize: 19,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                _buildCoordinatePreview(),
-                const SizedBox(height: 24),
               ],
 
               Text(
@@ -872,6 +917,11 @@ class _CsvUploadScreenState extends State<CsvUploadScreen> {
           ),
         ),
       ),
+    );
+    return VinyasaDesktopShell(
+      activeLabel: 'Locate boundary',
+      workflow: true,
+      child: scaffold,
     );
   }
 }

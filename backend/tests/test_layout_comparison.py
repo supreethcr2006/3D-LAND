@@ -93,6 +93,22 @@ def test_reported_plot_dimensions_are_checked_against_geometry():
     )
 
 
+def test_comparison_reports_road_network_topology_and_plot_frontage():
+    layout = _layout("grid-layout", [_plot("PLOT_001", 1, 1, 5, 4)])
+    layout["road_network"] = {
+        "configuration": "grid",
+        "segments": [{}, {}, {}],
+    }
+
+    result = compare_layouts(BOUNDARY, [layout])
+    metrics = result["alternatives"][0]["metrics"]
+
+    assert metrics["road_network_configuration"] == "grid"
+    assert metrics["road_segment_count"] == 3
+    assert metrics["road_accessible_plots"] == 1
+    assert metrics["road_accessibility_percentage"] == pytest.approx(100)
+
+
 def test_constraint_failure_excludes_alternative_from_valid_ranking():
     result = compare_layouts(
         BOUNDARY,

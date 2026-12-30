@@ -2,6 +2,164 @@ import 'package:flutter/material.dart';
 
 import 'app_theme.dart';
 
+class VinyasaDesktopShell extends StatelessWidget {
+  const VinyasaDesktopShell({
+    super.key,
+    required this.child,
+    required this.activeLabel,
+    this.workflow = false,
+    this.customDestinations,
+    this.destinationActions,
+  });
+
+  final Widget child;
+  final String activeLabel;
+  final bool workflow;
+  final List<(String, String)>? customDestinations;
+  final Map<String, VoidCallback>? destinationActions;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.vinyasaPalette;
+    final destinations =
+        customDestinations ??
+        (workflow
+            ? const [
+                ('1', 'Define project'),
+                ('2', 'Locate boundary'),
+                ('3', 'Analyze site'),
+                ('4', 'Optimize layout'),
+                ('5', 'Visualize 3D'),
+              ]
+            : const [
+                ('', 'Home'),
+                ('', 'Projects'),
+                ('', 'Explore'),
+                ('', 'Settings'),
+              ]);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 900) return child;
+        return Scaffold(
+          body: Row(
+            children: [
+              Container(
+                width: 210,
+                decoration: BoxDecoration(
+                  color: palette.surface,
+                  border: Border(
+                    right: BorderSide(
+                      color: palette.outline.withValues(alpha: 0.42),
+                    ),
+                  ),
+                ),
+                child: SafeArea(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 16, 12, 12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        const Text(
+                          'VINYASA',
+                          style: TextStyle(
+                            letterSpacing: 2.8,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'LAND STUDIO',
+                          style: Theme.of(context).textTheme.labelSmall
+                              ?.copyWith(
+                                color: palette.technicalHighlight,
+                                letterSpacing: 1.2,
+                              ),
+                        ),
+                        const SizedBox(height: 18),
+                        TextButton.icon(
+                          onPressed: () => Navigator.maybePop(context),
+                          icon: const Icon(Icons.arrow_back_rounded, size: 18),
+                          label: const Text('Back'),
+                          style: TextButton.styleFrom(
+                            alignment: Alignment.centerLeft,
+                            foregroundColor: palette.secondaryText,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        for (final destination in destinations)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 3),
+                            child: Material(
+                              color: destination.$2 == activeLabel
+                                  ? Theme.of(context).colorScheme.primary
+                                        .withValues(alpha: 0.12)
+                                  : Colors.transparent,
+                              borderRadius: BorderRadius.circular(
+                                VinyasaRadii.sm,
+                              ),
+                              child: InkWell(
+                                onTap: destinationActions?[destination.$2],
+                                borderRadius: BorderRadius.circular(
+                                  VinyasaRadii.sm,
+                                ),
+                                child: Container(
+                                  constraints: const BoxConstraints(
+                                    minHeight: 42,
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                  ),
+                                  alignment: Alignment.centerLeft,
+                                  child: Row(
+                                    children: [
+                                      if (workflow) ...[
+                                        CircleAvatar(
+                                          radius: 11,
+                                          backgroundColor:
+                                              destination.$2 == activeLabel
+                                              ? Theme.of(context)
+                                                    .colorScheme
+                                                    .primary
+                                              : palette.outline,
+                                          foregroundColor: Colors.black,
+                                          child: Text(
+                                            destination.$1,
+                                            style: const TextStyle(
+                                              fontSize: 10,
+                                              fontWeight: FontWeight.w800,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                      ],
+                                      Expanded(
+                                        child: Text(
+                                          destination.$2,
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .labelLarge,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              Expanded(child: child),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
 class VinyasaPanel extends StatelessWidget {
   const VinyasaPanel({
     super.key,
@@ -19,7 +177,7 @@ class VinyasaPanel extends StatelessWidget {
       padding: padding,
       decoration: BoxDecoration(
         color: palette.elevatedSurface,
-        borderRadius: BorderRadius.circular(VinyasaRadii.lg),
+        borderRadius: BorderRadius.circular(VinyasaRadii.md),
         border: Border.all(color: palette.outline.withValues(alpha: 0.45)),
         boxShadow: [
           BoxShadow(

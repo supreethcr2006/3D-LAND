@@ -6,6 +6,13 @@ from pathlib import Path
 import trimesh
 from shapely.geometry import Polygon, MultiPolygon
 from shapely.ops import unary_union
+from scene_enhancements import (
+    add_glb_metadata,
+    create_roof_mesh,
+    fix_mesh_normals,
+    model_metadata,
+    set_pbr_material,
+)
 
 SHARED_AREA_TYPES = {
     "parks": ("PARK", [70, 165, 80, 255]),
@@ -464,6 +471,9 @@ def create_colored_mesh(polygon, height, color):
     mesh.metadata["top_color"] = color
     mesh.metadata["side_color"] = [125, 85, 55, 255]
     mesh.metadata["units"] = "meters"
+    mesh.metadata["pbr_metallic"] = 0.0
+    mesh.metadata["pbr_roughness"] = 0.86
+    fix_mesh_normals(mesh)
     return mesh
 
 
@@ -500,6 +510,32 @@ def create_building_mesh(building):
     result.metadata["base_elevation"] = building["base_elevation"]
     result.metadata["top_color"] = color
     result.metadata["units"] = "meters"
+    fix_mesh_normals(result)
+    result.metadata["pbr_metallic"] = 0.08
+    result.metadata["pbr_roughness"] = 0.48
+    roof_type = building.get("roof_type")
+    if roof_type in ("hip", "hipped", "gable", "gabled"):
+        roof_height = building.get("roof_height", max(building["height"] * 0.12, 0.3))
+        roof = create_roof_mesh(
+            polygon,
+            building["base_elevation"] + building["height"],
+            roof_height,
+            style=roof_type,
+            color=(145, 145, 150, 255),
+        )
+        roof.metadata["component_id"] = f"{building['building_id']}_ROOF"
+        meshes.append(roof)
+        result = trimesh.util.concatenate(meshes)
+        fix_mesh_normals(result)
+        result.metadata["material_type"] = "building"
+        result.metadata["building_id"] = building["building_id"]
+        result.metadata["plot_id"] = building["plot_id"]
+        result.metadata["height"] = building["height"] + roof_height
+        result.metadata["base_elevation"] = building["base_elevation"]
+        result.metadata["top_color"] = color
+        result.metadata["units"] = "meters"
+        result.metadata["pbr_metallic"] = 0.08
+        result.metadata["pbr_roughness"] = 0.48
     return result
 
 
@@ -541,6 +577,9 @@ def create_plot_boundary(polygon, height):
     boundary = trimesh.util.concatenate(boundary_parts)
     boundary.metadata["material_type"] = "plot_boundary"
     boundary.metadata["units"] = "meters"
+    boundary.metadata["pbr_metallic"] = 0.12
+    boundary.metadata["pbr_roughness"] = 0.48
+    fix_mesh_normals(boundary)
     return boundary
 
 
@@ -606,6 +645,9 @@ def create_road_network(roads):
             mesh.metadata["road_ids"] = road_ids
             mesh.metadata["connected_component"] = index
             mesh.metadata["units"] = "meters"
+            mesh.metadata["pbr_metallic"] = 0.12
+            mesh.metadata["pbr_roughness"] = 0.82
+            fix_mesh_normals(mesh)
 
             road_networks.append(
                 {
@@ -656,6 +698,9 @@ def generate_3d_layout(layout_data):
             mesh = trimesh.creation.extrude_polygon(polygon, height)
             mesh.apply_translation([0, 0, z_offset])
             mesh.visual.face_colors = color
+            fix_mesh_normals(mesh)
+            mesh.metadata["pbr_metallic"] = 0.0
+            mesh.metadata["pbr_roughness"] = 0.75
             meshes.append(mesh)
 
         if not meshes:
@@ -747,6 +792,9 @@ def generate_3d_layout(layout_data):
         area_mesh.metadata["material_type"] = area["area_type"].lower()
         area_mesh.metadata["units"] = "meters"
         area_mesh.metadata["area_id"] = area["mesh_name"]
+        area_mesh.metadata["pbr_metallic"] = 0.0
+        area_mesh.metadata["pbr_roughness"] = 0.88 if "PARK" in area["area_type"].upper() or "GARDEN" in area["area_type"].upper() else 0.72
+        fix_mesh_normals(area_mesh)
         if area["mesh_name"] in reserved_names:
             raise ValueError(f"Duplicate scene geometry name: {area['mesh_name']}")
         scene.add_geometry(area_mesh, geom_name=area["mesh_name"])
@@ -790,14 +838,13 @@ def generate_3d_layout(layout_data):
             geom_name=road_network["name"],
         )
 
+    metadata = model_metadata(scene)
+    scene.metadata["model_bounds"] = metadata["bounds"]
+    scene.metadata["camera"] = metadata["camera"]
     return scene
 
 def add_glb_pbr_material(glb_file):
-    """Add a neutral PBR material to boundary meshes only.
-
-    Plot and road primitives are deliberately left without a glTF material
-    assignment so Trimesh can reload their per-face colors as ColorVisuals.
-    """
+    """Add realistic PBR materials while retaining per-face vertex colors."""
     glb_file = Path(glb_file)
     data = glb_file.read_bytes()
 
@@ -817,26 +864,34 @@ def add_glb_pbr_material(glb_file):
         .rstrip(" \t\r\n\0")
     )
 
+    material_specs = [
+        ("LANDGEN_PBR_BOUNDARY", 0.12, 0.48, "_BOUNDARY"),
+    ]
     materials = gltf.setdefault("materials", [])
-    material_index = len(materials)
-    materials.append(
-        {
-            "name": "LANDGEN_PBR_Boundary",
+    material_indexes = {}
+    for name, metallic, roughness, _ in material_specs:
+        index = len(materials)
+        material_indexes[name] = index
+        materials.append({
+            "name": name,
             "pbrMetallicRoughness": {
                 "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
-                "metallicFactor": 0.0,
-                "roughnessFactor": 0.85,
+                "metallicFactor": metallic,
+                "roughnessFactor": roughness,
             },
-        }
-    )
+        })
 
-    # Trimesh exports geometry names into the glTF mesh "name" property.
     for gltf_mesh in gltf.get("meshes", []):
-        mesh_name = gltf_mesh.get("name", "")
-        if "_BOUNDARY" not in mesh_name:
-            continue
-        for primitive in gltf_mesh.get("primitives", []):
-            primitive["material"] = material_index
+        mesh_name = str(gltf_mesh.get("name", "")).upper()
+        selected = None
+        for name, _, _, marker in material_specs:
+            markers = marker if isinstance(marker, tuple) else (marker,)
+            if any(token in mesh_name for token in markers):
+                selected = material_indexes[name]
+                break
+        if selected is not None:
+            for primitive in gltf_mesh.get("primitives", []):
+                primitive["material"] = selected
 
     json_bytes = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
     json_bytes += b" " * ((4 - len(json_bytes) % 4) % 4)
@@ -859,9 +914,13 @@ def export_layout(scene, output_file):
         math.radians(-90), [1, 0, 0]
     )
     export_scene.apply_transform(rotation)
+    metadata = model_metadata(export_scene)
+    export_scene.metadata["model_bounds"] = metadata["bounds"]
+    export_scene.metadata["camera"] = metadata["camera"]
     export_scene.export(output_file, file_type="glb")
 
     add_glb_pbr_material(output_file)
+    add_glb_metadata(output_file, metadata)
     print(f"\n3D layout exported successfully: {output_file}")
 
 

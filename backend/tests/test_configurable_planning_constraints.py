@@ -86,7 +86,7 @@ def test_require_road_access_rejects_plot_far_from_road():
     )
 
     assert result["is_valid"] is False
-    assert "does not have configured road access" in result["errors"][0]
+    assert "does not have direct road frontage" in result["errors"][0]
 
 
 @pytest.mark.parametrize(

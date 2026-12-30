@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 
+import 'api_config.dart' as api_config;
+
 abstract interface class AuthCredentialStore {
   Future<String?> read();
   Future<void> write(String value);
@@ -117,10 +119,6 @@ class AuthSessionService {
        _credentialStore = credentialStore ?? SecureAuthCredentialStore(),
        _apiUri = apiUri ?? configuredApiUri;
 
-  static const _configuredApiUrl = String.fromEnvironment(
-    'LAND_API_BASE_URL',
-    defaultValue: 'http://localhost:8000',
-  );
   static final instance = AuthSessionService();
 
   final http.Client _client;
@@ -133,18 +131,8 @@ class AuthSessionService {
   Future<AuthSession>? _refreshFuture;
 
   static Uri get configuredApiUri {
-    final uri = Uri.tryParse(_configuredApiUrl);
-    if (uri == null ||
-        !{'http', 'https'}.contains(uri.scheme) ||
-        !uri.hasAuthority ||
-        uri.host.isEmpty ||
-        uri.userInfo.isNotEmpty) {
-      throw StateError(
-        'LAND_API_BASE_URL must be an absolute HTTP or HTTPS URL.',
-      );
-    }
-    if (uri.scheme == 'http' &&
-        !{'localhost', '127.0.0.1', '::1'}.contains(uri.host)) {
+    final uri = api_config.configuredApiUri;
+    if (uri.scheme == 'http' && !api_config.isLocalDevelopmentHost(uri.host)) {
       throw StateError(
         'LAND_API_BASE_URL must use HTTPS outside local development.',
       );

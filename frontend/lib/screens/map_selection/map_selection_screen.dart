@@ -9,6 +9,7 @@ import 'package:latlong2/latlong.dart';
 
 import '../../core/network/land_api_service.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/theme/vinyasa_components.dart';
 import '../../widgets/planning_rule_set_picker.dart';
 import '../results/land_results_screen.dart';
 
@@ -35,7 +36,7 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
   bool _isSearching = false;
   bool _isGenerating = false;
   bool _mapReady = false;
-  bool _isSatellite = false;
+  bool _isSatellite = true;
   bool _isBoundaryClosed = true;
   bool _isFullScreen = false;
   double _mapSplit = .62;
@@ -290,6 +291,7 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
     final plotCountController = TextEditingController();
     final landTypeController = TextEditingController();
     var orientation = 'auto';
+    var roadNetworkPreference = 'auto';
     var ruleSet = 'structural';
     var planningArea = 'unknown';
     var formError = '';
@@ -318,6 +320,37 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
                   _planningField('Plot width (m)', widthController),
                   _planningField('Plot length (m)', lengthController),
                   _planningField('Road width (m)', roadController),
+                  DropdownButtonFormField<String>(
+                    value: roadNetworkPreference,
+                    decoration: const InputDecoration(
+                      labelText: 'Road network',
+                    ),
+                    items: const [
+                      DropdownMenuItem(
+                        value: 'auto',
+                        child: Text('Automatic selection'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'adaptive',
+                        child: Text('Adaptive'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'spine',
+                        child: Text('Single spine'),
+                      ),
+                      DropdownMenuItem(value: 'grid', child: Text('Grid')),
+                      DropdownMenuItem(
+                        value: 'branching',
+                        child: Text('Branching'),
+                      ),
+                      DropdownMenuItem(value: 'loop', child: Text('Loop')),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) {
+                        setDialogState(() => roadNetworkPreference = value);
+                      }
+                    },
+                  ),
                   _planningField('Setback distance (m)', setbackController),
                   _planningField('Open space (%)', openSpaceController),
                   _planningField(
@@ -447,6 +480,7 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
                       plotWidth: values[0]!,
                       plotLength: values[1]!,
                       roadWidth: values[2]!,
+                      roadNetworkPreference: roadNetworkPreference,
                       setbackDistance: values[3]!,
                       openSpacePercentage: values[4]!,
                       preferredOrientation: orientation,
@@ -697,14 +731,17 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
     final palette = context.vinyasaPalette;
     final area = _calculateArea();
     final perimeter = _calculatePerimeter();
+    if (MediaQuery.sizeOf(context).width >= 900 && _mapSplit < .74) {
+      _mapSplit = .75;
+    }
 
-    return Scaffold(
+    final scaffold = Scaffold(
       key: const ValueKey('vinyasa-map-workspace'),
       appBar: _isFullScreen
           ? null
           : AppBar(
               title: const Text(
-                'Map Selection',
+                'Map selection',
                 style: TextStyle(fontWeight: FontWeight.bold),
               ),
               actions: [
@@ -726,7 +763,7 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Select Your Land',
+                      'Select your land',
                       style: TextStyle(
                         color: palette.foreground,
                         fontSize: 23,
@@ -924,7 +961,6 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
                           ],
                         ),
                       ),
-
                       // POINT COUNTER
                       Positioned(
                         left: 12,
@@ -1109,9 +1145,7 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
                                   )
                                 : const Icon(Icons.view_in_ar),
                             label: Text(
-                              _isGenerating
-                                  ? 'Generating...'
-                                  : 'Generate Layout',
+                              _isGenerating ? 'Analyzing...' : 'Analyze land',
                               style: TextStyle(fontWeight: FontWeight.bold),
                             ),
                             style: ElevatedButton.styleFrom(
@@ -1148,6 +1182,11 @@ class _MapSelectionScreenState extends State<MapSelectionScreen> {
           ],
         ),
       ),
+    );
+    return VinyasaDesktopShell(
+      activeLabel: 'Locate boundary',
+      workflow: true,
+      child: scaffold,
     );
   }
 }

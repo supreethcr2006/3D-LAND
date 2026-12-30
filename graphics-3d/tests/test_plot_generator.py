@@ -11,6 +11,7 @@ from plot_generator import (
     export_layout,
     create_road_network,
     create_plot_boundary,
+    create_building_mesh,
 )
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -991,3 +992,23 @@ def test_optimization_metadata_is_preserved_in_scene():
     assert scene.metadata["optimization"]["selected_orientation"] == "rotated"
     assert scene.metadata["optimization"]["optimization_metrics"]["rotated_plot_count"] == 4
     assert scene.metadata["optimization"]["selection_scope"] == "normal_or_90_degree_rotation"
+
+
+def test_optional_building_roof_preserves_footprint_and_pbr_metadata():
+    from shapely.geometry import Polygon
+    building = {
+        "building_id": "ROOF_BUILDING",
+        "plot_id": "PLOT_001",
+        "polygon": Polygon([(2, 2), (8, 2), (8, 8), (2, 8)]),
+        "height": 4.0,
+        "base_elevation": 0.5,
+        "roof_type": "gabled",
+        "roof_height": 0.6,
+        "color": [175, 85, 65, 255],
+    }
+
+    mesh = create_building_mesh(building)
+
+    assert mesh.bounds[0, :2] == pytest.approx([2, 2])
+    assert mesh.bounds[1, 2] == pytest.approx(5.1)
+    assert mesh.metadata["pbr_metallic"] == 0.08

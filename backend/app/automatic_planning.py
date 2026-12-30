@@ -19,6 +19,7 @@ from app.subdivision import (
     export_land_layout_json,
     regenerate_land_layout,
 )
+from app.road_network import road_network_preferences
 
 
 _DIMENSION_FRACTIONS = (0.12, 0.16, 0.20, 0.25)
@@ -197,6 +198,14 @@ def _candidate_features(
         "land_area": layout["land_area"],
         "available_area": layout["buildable_area"],
         "road_area": layout["road_area"],
+        "infrastructure_area": (
+            layout["road_area"]
+            + layout["park_area"]
+            + layout["setback_only_area"]
+        ),
+        "road_accessibility_percentage": layout["optimization_metrics"][
+            f"{orientation}_candidate_metrics"
+        ]["road_accessibility_percentage"],
         "total_plot_area": layout["total_plot_area"],
         "total_plots": layout["total_plots"],
         "plot_width": layout["plot_width"],
@@ -233,6 +242,7 @@ def generate_intelligent_layouts(
     government_rule_set: str | None = None,
     planning_area: str | None = None,
     optimization_objective: str = "balanced_development",
+    road_network_preference: str = "auto",
     extrusion_height: float = 0.5,
     building_height: float | None = None,
     land_id: str | None = None,
@@ -284,76 +294,106 @@ def generate_intelligent_layouts(
         open_space_percentage=open_space_percentage,
         explicit_fields=explicit_fields,
     )
+    network_preferences = road_network_preferences(land, road_network_preference)
+    candidate_specs = list(product(dimensions, profiles, network_preferences))
+    if len(candidate_specs) > _MAX_CANDIDATES:
+        first_by_network = [
+            next(
+                spec
+                for spec in candidate_specs
+                if spec[2] == preference
+            )
+            for preference in network_preferences
+        ]
+        selected_specs = list(first_by_network)
+        remaining_specs = [
+            spec for spec in candidate_specs if spec not in selected_specs
+        ]
+        slots = _MAX_CANDIDATES - len(selected_specs)
+        if slots > 0 and remaining_specs:
+            indexes = {
+                round(index * (len(remaining_specs) - 1) / max(slots - 1, 1))
+                for index in range(slots)
+            }
+            selected_specs.extend(
+                remaining_specs[index] for index in sorted(indexes)
+            )
+        candidate_specs = selected_specs[:_MAX_CANDIDATES]
 
     candidates: list[dict[str, Any]] = []
     failures: list[str] = []
-    attempts = 0
-    for width, length in dimensions:
-        for profile in profiles:
-            if attempts >= _MAX_CANDIDATES:
-                break
-            attempts += 1
-            try:
-                layout = regenerate_land_layout(
-                    boundary,
-                    width,
-                    length,
-                    profile["road_width"],
-                    profile["setback_distance"],
-                    land_id=land_id,
-                    open_space_percentage=profile["open_space_percentage"],
-                    preferred_orientation=preferred_orientation,
-                    extrusion_height=extrusion_height,
-                    building_height=building_height,
-                    requested_plot_count=requested_plot_count,
-                    land_type=land_type,
-                    government_rule_set=government_rule_set,
-                    planning_area=planning_area,
-                    minimum_plot_count=minimum_plot_count,
-                    maximum_plot_count=maximum_plot_count,
-                    planning_constraints=constraints,
-                    optimization_objective=optimization_objective,
-                )
-                if not layout["plots"] or not layout["validation"]["is_valid"]:
-                    failures.extend(layout["validation"]["errors"][:2])
-                    continue
-                features = _candidate_features(layout, requested_plot_count)
-                scored = score_candidate(features, optimization_objective)
-                document = json.loads(
-                    export_land_layout_json(boundary, layout, land_id=land_id)
-                )
-                candidates.append(
-                    {
-                        "candidate_id": f"AUTO_{len(candidates) + 1:03d}",
-                        "score": scored["score"],
-                        "features": scored["features"],
-                        "layout": layout,
-                        "document": document,
-                        "metrics": {
-                            "plot_count": layout["total_plots"],
-                            "plot_area": layout["total_plot_area"],
-                            "road_area": layout["road_area"],
-                            "open_space_area": layout["park_area"],
-                            "land_utilization_percentage": layout[
-                                "utilization_percentage"
-                            ],
-                            "buildable_utilization_percentage": layout[
-                                "buildable_utilization_percentage"
-                            ],
-                            "plot_width": layout["plot_width"],
-                            "plot_length": layout["plot_length"],
-                            "road_width": layout["road_width"],
-                            "setback_distance": layout["setback_distance"],
-                            "open_space_percentage": layout[
-                                "requested_open_space_percentage"
-                            ],
-                        },
-                    }
-                )
-            except (ValueError, RuntimeError) as error:
-                failures.append(str(error))
-        if attempts >= _MAX_CANDIDATES:
-            break
+    for (width, length), profile, network_preference in candidate_specs:
+        try:
+            layout = regenerate_land_layout(
+                boundary,
+                width,
+                length,
+                profile["road_width"],
+                profile["setback_distance"],
+                land_id=land_id,
+                open_space_percentage=profile["open_space_percentage"],
+                preferred_orientation=preferred_orientation,
+                extrusion_height=extrusion_height,
+                building_height=building_height,
+                requested_plot_count=requested_plot_count,
+                land_type=land_type,
+                government_rule_set=government_rule_set,
+                planning_area=planning_area,
+                minimum_plot_count=minimum_plot_count,
+                maximum_plot_count=maximum_plot_count,
+                planning_constraints=constraints,
+                optimization_objective=optimization_objective,
+                road_network_preference=network_preference,
+            )
+            if not layout["plots"] or not layout["validation"]["is_valid"]:
+                failures.extend(layout["validation"]["errors"][:2])
+                continue
+            features = _candidate_features(layout, requested_plot_count)
+            scored = score_candidate(features, optimization_objective)
+            document = json.loads(
+                export_land_layout_json(boundary, layout, land_id=land_id)
+            )
+            candidates.append(
+                {
+                    "candidate_id": f"AUTO_{len(candidates) + 1:03d}",
+                    "score": scored["score"],
+                    "features": scored["features"],
+                    "layout": layout,
+                    "document": document,
+                    "metrics": {
+                        "plot_count": layout["total_plots"],
+                        "plot_area": layout["total_plot_area"],
+                        "road_area": layout["road_area"],
+                        "infrastructure_area": (
+                            layout["road_area"]
+                            + layout["park_area"]
+                            + layout["setback_only_area"]
+                        ),
+                        "road_accessibility_percentage": features[
+                            "road_accessibility_percentage"
+                        ],
+                        "road_network_configuration": layout["road_network"][
+                            "configuration"
+                        ],
+                        "open_space_area": layout["park_area"],
+                        "land_utilization_percentage": layout[
+                            "utilization_percentage"
+                        ],
+                        "buildable_utilization_percentage": layout[
+                            "buildable_utilization_percentage"
+                        ],
+                        "plot_width": layout["plot_width"],
+                        "plot_length": layout["plot_length"],
+                        "road_width": layout["road_width"],
+                        "setback_distance": layout["setback_distance"],
+                        "open_space_percentage": layout[
+                            "requested_open_space_percentage"
+                        ],
+                    },
+                }
+            )
+        except (ValueError, RuntimeError) as error:
+            failures.append(str(error))
     if not candidates:
         details = "; ".join(dict.fromkeys(failures))[:800]
         suffix = f" Details: {details}" if details else ""
@@ -406,7 +446,26 @@ def generate_intelligent_layouts(
     selected_index = ranking_indexes[0]
     selected = candidates[selected_index]
     alternatives = []
-    for index in ranking_indexes[:_MAX_RETURNED_ALTERNATIVES]:
+    selected_alternative_indexes = []
+    seen_configurations = set()
+    for index in ranking_indexes:
+        configuration = candidates[index]["layout"]["road_network"][
+            "configuration"
+        ]
+        if configuration in seen_configurations:
+            continue
+        seen_configurations.add(configuration)
+        selected_alternative_indexes.append(index)
+        if len(selected_alternative_indexes) >= _MAX_RETURNED_ALTERNATIVES:
+            break
+    if len(selected_alternative_indexes) < _MAX_RETURNED_ALTERNATIVES:
+        selected_alternative_indexes.extend(
+            index
+            for index in ranking_indexes
+            if index not in selected_alternative_indexes
+            and len(selected_alternative_indexes) < _MAX_RETURNED_ALTERNATIVES
+        )
+    for index in selected_alternative_indexes:
         candidate = candidates[index]
         alternatives.append(
             {
@@ -453,6 +512,7 @@ def generate_intelligent_layouts(
             "Plot dimensions, road widths, setbacks, and open-space candidates are derived from measured local-metre parcel extents when the caller does not set them.",
             "Scale-derived values are demonstration heuristics, not government requirements or legal-compliance findings.",
             "Every ranked candidate passes geometry validation and all applicable configured constraints; unverified government rules remain unknown.",
+            "Every plot has direct frontage on the connected internal road geometry; the selected boundary entrance is proposed and its public-road connection is unverified.",
         ],
     }
     selected["document"]["automatic_planning"] = automatic_metadata

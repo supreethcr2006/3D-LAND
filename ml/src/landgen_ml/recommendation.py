@@ -17,7 +17,10 @@ FEATURE_WEIGHTS = {
 }
 FEATURE_DESCRIPTIONS = {
     "plot_utilization": "Fraction of available buildable area covered by plots.",
-    "road_area_efficiency": "Fraction of plot-plus-road area used by plots.",
+    "road_area_efficiency": (
+        "Infrastructure area efficiency combined with the proportion of plots "
+        "having validated direct road frontage."
+    ),
     "open_space_fit": "Closeness of achieved open space to the requested percentage.",
     "requested_plot_count_achievement": "Fraction of requested plots generated.",
     "plot_dimension_suitability": "Closeness of generated dimensions to requested dimensions.",
@@ -124,7 +127,24 @@ def extract_candidate_features(
         for actual, requested in zip(actual_dimensions, requested_dimensions)
     )
     open_space_error = abs(achieved_open_space - requested_open_space) / 100.0
-    plot_and_road_area = plot_area + road_area
+    infrastructure_area = (
+        _number(candidate, "infrastructure_area")
+        if "infrastructure_area" in candidate
+        else road_area
+    )
+    infrastructure_total = plot_area + infrastructure_area
+    infrastructure_efficiency = (
+        _bounded_score(plot_area / infrastructure_total)
+        if infrastructure_total > 0
+        else 0.0
+    )
+    if "road_accessibility_percentage" in candidate:
+        road_accessibility = _number(candidate, "road_accessibility_percentage")
+        if road_accessibility > 100:
+            raise ValueError("Road accessibility percentage must not exceed 100.")
+        road_accessibility /= 100.0
+    else:
+        road_accessibility = infrastructure_efficiency
 
     features = {
         "plot_utilization": (
@@ -133,9 +153,9 @@ def extract_candidate_features(
             else 0.0
         ),
         "road_area_efficiency": (
-            _bounded_score(plot_area / plot_and_road_area)
-            if plot_and_road_area > 0
-            else 0.0
+            _bounded_score(
+                0.65 * infrastructure_efficiency + 0.35 * road_accessibility
+            )
         ),
         "open_space_fit": _bounded_score(1.0 - open_space_error),
         "requested_plot_count_achievement": count_score,

@@ -2,9 +2,19 @@ import math
 
 import numpy as np
 import trimesh
-from shapely.geometry import Polygon, shape
+from shapely.geometry import Polygon, box, shape
 from trimesh.visual.material import PBRMaterial
 from trimesh.visual.texture import TextureVisuals
+from scene_enhancements import (
+    add_glb_metadata,
+    create_roof_mesh,
+    create_road_details,
+    create_tree_parts,
+    create_varied_building,
+    fix_mesh_normals,
+    model_metadata,
+    set_pbr_material,
+)
 
 
 LAND_COLOR = [174, 202, 151, 255]
@@ -13,11 +23,12 @@ PLOT_COLOR = [224, 211, 181, 255]
 PARK_COLOR = [100, 169, 111, 255]
 SETBACK_COLOR = [190, 188, 177, 255]
 BUILDING_COLOR = [190, 155, 109, 255]
+ROOF_COLOR = [126, 110, 93, 255]
 BUILDING_FOOTPRINT_INSET_RATIO = 0.12
 BUILDING_FOOTPRINT_MAX_INSET = 1.0
 PLOT_BOUNDARY_COLOR = [101, 88, 68, 255]
 PLOT_BOUNDARY_WIDTH = 0.15
-BULK_LAYOUT_THRESHOLD = 256
+BULK_LAYOUT_THRESHOLD = 16
 
 SURFACE_OFFSETS = {
     "setback": 0.001,
@@ -30,18 +41,16 @@ PLOT_BOUNDARY_OFFSET = 0.0005
 
 
 def _set_pbr_material(mesh, color, material_name: str):
-    pbr_name = "LANDGEN_" + "_".join(str(channel) for channel in color)
-    mesh.metadata["material_role"] = material_name
-    mesh.visual = TextureVisuals(
-        material=PBRMaterial(
-            name=pbr_name,
-            baseColorFactor=color,
-            metallicFactor=0.0,
-            roughnessFactor=0.85,
-            doubleSided=True,
-        )
+    role = (
+        "road" if "ROAD" in material_name.upper()
+        else "boundary" if "BOUNDARY" in material_name.upper()
+        else "building" if "BUILDING" in material_name.upper()
+        else "grass" if "PARK" in material_name.upper() or "COMMON" in material_name.upper()
+        else "plot" if "PLOT" in material_name.upper()
+        else "land"
     )
-    return mesh
+    pbr_name = "LANDGEN_PBR_" + material_name.upper()
+    return set_pbr_material(mesh, color, role, pbr_name)
 
 
 def create_3d_land(polygon: Polygon, thickness=0.5):
@@ -68,7 +77,21 @@ def export_3d_land(mesh, output_path):
         math.radians(-90), [1, 0, 0]
     )
     export_mesh.apply_transform(rotation)
+    bounds = np.asarray(export_mesh.bounds, dtype=float)
+    center = bounds.mean(axis=0)
+    span = np.ptp(bounds, axis=0)
+    distance = max(float(np.linalg.norm(span) * 1.25), 1.0)
+    metadata = {
+        "bounds": {"min": bounds[0].tolist(), "max": bounds[1].tolist()},
+        "camera": {
+            "position": (center + [0.0, -distance, max(distance * 0.55, 2.0)]).tolist(),
+            "target": center.tolist(),
+            "up": [0.0, 0.0, 1.0],
+            "projection": "perspective",
+        },
+    }
     export_mesh.export(output_path)
+    add_glb_metadata(output_path, metadata)
     print(f"3D land model exported: {output_path}")
 
 
@@ -144,6 +167,7 @@ def create_surface_mesh(
         if np.any(mesh.face_normals[:, 2] > 1e-12):
             raise ValueError(f"{component_id} triangulation has inconsistent normals.")
         mesh.invert()
+    fix_mesh_normals(mesh)
 
     mesh.metadata = {"component_id": component_id}
     return _set_pbr_material(mesh, color, component_id)
@@ -203,6 +227,7 @@ def create_layout_scene(
     extrusion_height: float = 0.5,
     building_height: float | None = None,
     setbacks: dict | None = None,
+    road_network: dict | None = None,
 ):
     if land_polygon.is_empty or not land_polygon.is_valid:
         raise ValueError("Invalid land boundary.")
@@ -214,10 +239,24 @@ def create_layout_scene(
         raise ValueError("Building height must be a positive finite number.")
 
     scene = trimesh.Scene()
+    if isinstance(road_network, dict):
+        scene.metadata["road_network"] = {
+            "configuration": road_network.get("configuration"),
+            "entrance": road_network.get("entrance"),
+            "connected": road_network.get("connected"),
+            "road_types": sorted(
+                {
+                    str(segment.get("road_type"))
+                    for segment in road_network.get("segments", [])
+                    if isinstance(segment, dict)
+                }
+            ),
+        }
     land_coverage = land_polygon.buffer(1e-7)
     bulk_layout = len(plots) > BULK_LAYOUT_THRESHOLD
     boundary_meshes = []
     building_meshes = []
+    roof_meshes = []
 
     land_mesh = create_colored_extrusion(
         land_polygon,
@@ -294,28 +333,64 @@ def create_layout_scene(
                 component_id = f"{plot_id}_BUILDING"
                 if len(footprint_parts) > 1:
                     component_id = f"{component_id}_{part_index:03d}"
-                building_mesh = create_colored_extrusion(
-                    footprint_part,
-                    building_height,
-                    BUILDING_COLOR,
-                    component_id,
-                )
-                building_mesh.apply_translation(
-                    [
-                        0,
-                        0,
-                        base_top
-                        + SURFACE_OFFSETS["plot"]
-                        + BUILDING_CLEARANCE,
-                    ]
+                footprint_bounds = footprint_part.bounds
+                roofable = footprint_part.equals(box(*footprint_bounds))
+                roof_height = building_height * 0.15 if roofable else 0.0
+                structure_height = building_height - roof_height
+                building_base = (
+                    base_top
+                    + SURFACE_OFFSETS["plot"]
+                    + BUILDING_CLEARANCE
                 )
                 if bulk_layout:
+                    building_mesh = create_colored_extrusion(
+                        footprint_part,
+                        structure_height,
+                        BUILDING_COLOR,
+                        component_id,
+                    )
+                else:
+                    building_mesh = create_varied_building(
+                        plot_polygon,
+                        structure_height,
+                        building_base,
+                        BUILDING_COLOR,
+                        seed=len(building_meshes) + part_index,
+                    )
+                    building_mesh.metadata["component_id"] = component_id
+                if bulk_layout:
+                    building_mesh.apply_translation(
+                        [0, 0, building_base]
+                    )
                     building_meshes.append(building_mesh)
                 else:
                     scene.add_geometry(
                         building_mesh,
                         geom_name=component_id,
                     )
+                if roofable:
+                    roof = create_roof_mesh(
+                        footprint_part,
+                        building_base + structure_height,
+                        roof_height,
+                        style=(
+                            "gabled"
+                            if (
+                                len(scene.geometry)
+                                + len(building_meshes)
+                                + part_index
+                            ) % 2
+                            == 0
+                            else "hip"
+                        ),
+                        color=ROOF_COLOR,
+                    )
+                    roof_id = f"{component_id}_ROOF"
+                    roof.metadata["component_id"] = roof_id
+                    if bulk_layout:
+                        roof_meshes.append(roof)
+                    else:
+                        scene.add_geometry(roof, geom_name=roof_id)
 
     if boundary_meshes:
         boundary_mesh = trimesh.util.concatenate(boundary_meshes)
@@ -336,6 +411,17 @@ def create_layout_scene(
             "BUILDING_MASSES",
         )
         scene.add_geometry(building_mesh, geom_name="BUILDING_MASSES")
+
+    if roof_meshes:
+        roof_mesh = trimesh.util.concatenate(roof_meshes)
+        roof_mesh.metadata = {"component_id": "BUILDING_ROOFS"}
+        set_pbr_material(
+            roof_mesh,
+            ROOF_COLOR,
+            "roof",
+            "LANDGEN_PBR_BUILDING_ROOFS",
+        )
+        scene.add_geometry(roof_mesh, geom_name="BUILDING_ROOFS")
 
     if road:
         road_geometry = geometry_from_mapping(road.get("geometry"))
@@ -377,6 +463,94 @@ def create_layout_scene(
             land_coverage,
         )
 
+    if road:
+        road_geometry = geometry_from_mapping(road.get("geometry"))
+        if not road_geometry.is_empty and (
+            not bulk_layout or road_network is not None
+        ):
+            centerlines = []
+            if isinstance(road_network, dict):
+                centerlines = [
+                    {
+                        "geometry": geometry_from_mapping(
+                            segment.get("centerline")
+                        ),
+                        "road_type": segment.get("road_type"),
+                    }
+                    for segment in road_network.get("segments", [])
+                    if isinstance(segment, dict)
+                    and isinstance(segment.get("centerline"), dict)
+                ]
+            curb, markings = create_road_details(
+                road_geometry,
+                0.08,
+                z_offset=base_top + SURFACE_OFFSETS["road"],
+                centerlines=centerlines,
+            )
+            if curb is not None:
+                curb.metadata["component_id"] = "ROAD_CURBS"
+                scene.add_geometry(curb, geom_name="ROAD_CURBS")
+            if markings is not None:
+                markings.metadata["component_id"] = "ROAD_MARKINGS"
+                scene.add_geometry(markings, geom_name="ROAD_MARKINGS")
+
+    tree_trunks = []
+    tree_crowns = []
+    for common_area in common_areas:
+        common_geometry = geometry_from_mapping(common_area.get("geometry"))
+        if common_geometry.is_empty:
+            continue
+        area_type = str(
+            common_area.get("type", common_area.get("common_area_id", ""))
+        ).lower()
+        if "park" in area_type or "garden" in area_type:
+            bounds = common_geometry.bounds
+            spacing = max(2.5, math.sqrt(common_geometry.area / 72.0))
+            x = bounds[0] + spacing / 2
+            seed = 0
+            while x < bounds[2] - spacing / 2:
+                y = bounds[1] + spacing / 2
+                while y < bounds[3] - spacing / 2:
+                    point = shape({"type": "Point", "coordinates": [x, y]})
+                    if common_geometry.covers(point):
+                        trunk, crown = create_tree_parts(
+                            x,
+                            y,
+                            base_top + SURFACE_OFFSETS["common"],
+                            seed=seed,
+                        )
+                        trunk.metadata["component_id"] = "PROCEDURAL_TREE_TRUNKS"
+                        crown.metadata["component_id"] = "PROCEDURAL_TREES"
+                        tree_trunks.append(trunk)
+                        tree_crowns.append(crown)
+                        seed += 1
+                    y += spacing
+                x += spacing
+
+    if tree_trunks:
+        trunk_mesh = trimesh.util.concatenate(tree_trunks)
+        trunk_mesh.metadata = {"component_id": "PROCEDURAL_TREE_TRUNKS"}
+        set_pbr_material(
+            trunk_mesh,
+            [92, 70, 45, 255],
+            "tree",
+            "LANDGEN_PBR_TREE_TRUNKS",
+        )
+        scene.add_geometry(trunk_mesh, geom_name="PROCEDURAL_TREE_TRUNKS")
+    if tree_crowns:
+        crown_mesh = trimesh.util.concatenate(tree_crowns)
+        crown_mesh.metadata = {"component_id": "PROCEDURAL_TREES"}
+        set_pbr_material(
+            crown_mesh,
+            [64, 135, 68, 255],
+            "tree",
+            "LANDGEN_PBR_TREE_CROWNS",
+        )
+        scene.add_geometry(crown_mesh, geom_name="PROCEDURAL_TREES")
+
+    metadata = model_metadata(scene)
+    scene.metadata["model_bounds"] = metadata["bounds"]
+    scene.metadata["camera"] = metadata["camera"]
     return scene
 
 
@@ -394,5 +568,9 @@ def export_3d_scene(scene, output_path):
     transforms._hash = None
     transforms._cache.clear()
     graph._cache.clear()
+    metadata = model_metadata(export_scene)
+    export_scene.metadata["model_bounds"] = metadata["bounds"]
+    export_scene.metadata["camera"] = metadata["camera"]
     export_scene.export(output_path)
+    add_glb_metadata(output_path, metadata)
     print(f"3D layout exported: {output_path}")

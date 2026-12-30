@@ -163,6 +163,25 @@ def test_recommendation_endpoint_returns_layout_and_both_alternatives():
     assert result["recommendation"]["orientation"] in {"normal", "rotated"}
 
 
+def test_recommendation_endpoint_honors_professional_road_network_preference():
+    response = client.post(
+        "/api/v1/lands/recommendations",
+        json={
+            "coordinates": RECTANGLE,
+            "plot_width": 5,
+            "plot_length": 5,
+            "road_width": 4,
+            "setback_distance": 1,
+            "road_network_preference": "grid",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    road_network = response.json()["layout"]["road_network"]
+    assert road_network["preference"] == "grid"
+    assert road_network["configuration"] == "grid"
+
+
 def test_recommendation_endpoint_rejects_impossible_minimum_plot_count():
     response = client.post(
         "/api/v1/lands/recommendations",

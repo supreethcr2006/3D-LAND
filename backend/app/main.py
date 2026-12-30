@@ -189,6 +189,7 @@ def _generate_land_response(
                 maximum_plot_count=request.maximum_plot_count,
                 planning_constraints=constraints,
                 optimization_objective=request.optimization_objective,
+                road_network_preference=request.road_network_preference,
             )
             layout_export = json.loads(
                 export_land_layout_json(
@@ -221,6 +222,7 @@ def _generate_land_response(
                 government_rule_set=request.government_rule_set,
                 planning_area=request.planning_area,
                 optimization_objective=request.optimization_objective,
+                road_network_preference=request.road_network_preference,
                 extrusion_height=request.extrusion_height,
                 building_height=request.building_height,
                 land_id=resolved_generation_id,
@@ -291,9 +293,7 @@ def _generate_land_response(
         **validation.model_dump(),
         land_id=resolved_land_id,
         name=request.name,
-        model_download_url=str(
-            http_request.url_for("download_land_model", land_id=resolved_land_id)
-        ),
+        model_download_url=f"/api/v1/lands/{resolved_land_id}/model",
         classification=classify_land(validation.local_coordinates),
         layout=layout_payload,
     )
@@ -540,6 +540,7 @@ def recommend_land_layout(
                 government_rule_set=request.government_rule_set,
                 planning_area=request.planning_area,
                 optimization_objective=request.optimization_objective,
+                road_network_preference=request.road_network_preference,
                 extrusion_height=request.extrusion_height,
                 building_height=request.building_height,
                 land_id=request.land_id or "RECOMMENDATION_PREVIEW",
@@ -571,6 +572,7 @@ def recommend_land_layout(
                 maximum_plot_count=request.maximum_plot_count,
                 planning_constraints=constraints,
                 optimization_objective=request.optimization_objective,
+                road_network_preference=request.road_network_preference,
             )
             if not layout["plots"]:
                 raise ValueError(
@@ -629,6 +631,7 @@ def generate_mixed_layout_endpoint(
             preferred_orientation=request.preferred_orientation,
             land_id=land_id,
             building_height=request.building_height,
+            road_network_preference=request.road_network_preference,
         )
         document = json.loads(
             export_land_layout_json(

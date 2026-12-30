@@ -21,6 +21,16 @@ def test_automatic_planner_returns_bounded_valid_and_ranked_alternatives():
     assert automatic["selected_candidate_id"] == automatic["ranking"][0]["candidate_id"]
     assert result["selected_layout"]["validation"]["is_valid"] is True
     assert result["selected_document"]["automatic_planning"]["alternatives"]
+    alternatives = result["selected_document"]["automatic_planning"]["alternatives"]
+    configurations = {
+        alternative["metrics"]["road_network_configuration"]
+        for alternative in alternatives
+    }
+    assert len(configurations) > 1
+    assert all(
+        alternative["layout"]["road_network"]["connected"] is True
+        for alternative in alternatives
+    )
     assert "not government requirements" in " ".join(
         automatic["assumptions"]
     )

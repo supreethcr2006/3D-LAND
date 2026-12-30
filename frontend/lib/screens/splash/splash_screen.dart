@@ -28,7 +28,6 @@ class _SplashScreenState extends State<SplashScreen>
   VideoPlayerController? _controller;
   bool _videoReady = false;
   bool _hasNavigated = false;
-  bool _showFallback = false;
   bool _videoInitializationStarted = false;
   Timer? _splashTimeout;
   DateTime? _navigationDeadline;
@@ -47,7 +46,6 @@ class _SplashScreenState extends State<SplashScreen>
     if (_videoInitializationStarted) return;
     _videoInitializationStarted = true;
     if (MediaQuery.of(context).disableAnimations) {
-      _showFallback = true;
       _scheduleNavigation(const Duration(milliseconds: 350));
     } else {
       _initializeVideo();
@@ -85,7 +83,6 @@ class _SplashScreenState extends State<SplashScreen>
     } catch (error) {
       if (!mounted) return;
       debugPrint('VINYASA splash video error: $error');
-      setState(() => _showFallback = true);
       _scheduleNavigation(const Duration(milliseconds: 350));
     }
   }
@@ -189,39 +186,87 @@ class _SplashScreenState extends State<SplashScreen>
     final controller = _controller;
     return Scaffold(
       backgroundColor: VinyasaColors.obsidian,
-      body: SizedBox.expand(
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            if (_videoReady && controller != null)
-              FittedBox(
-                fit: BoxFit.cover,
-                child: SizedBox(
-                  width: controller.value.size.width,
-                  height: controller.value.size.height,
-                  child: VideoPlayer(controller),
-                ),
-              )
-            else if (_showFallback)
-              Image.asset(
-                'assets/images/vinyasa_splash.webp',
-                fit: BoxFit.cover,
-                errorBuilder: (_, _, _) =>
-                    const ColoredBox(color: VinyasaColors.obsidian),
-              )
-            else
-              ColoredBox(
-                color: VinyasaColors.obsidian,
-                child: Center(
-                  child: Image.asset(
-                    'assets/images/vinyasa_splash.webp',
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final shortest = constraints.biggest.shortestSide;
+          final horizontalPadding = (shortest * 0.06).clamp(12.0, 48.0);
+          final verticalPadding = (constraints.maxHeight * 0.04).clamp(
+            12.0,
+            36.0,
+          );
+          final content = SafeArea(
+            child: Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: horizontalPadding,
+                vertical: verticalPadding,
+              ),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: constraints.maxWidth,
+                    maxHeight: constraints.maxHeight,
+                  ),
+                  child: FittedBox(
                     fit: BoxFit.contain,
-                    errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                    child: _videoReady && controller != null
+                        ? SizedBox(
+                            width: controller.value.size.width,
+                            height: controller.value.size.height,
+                            child: VideoPlayer(controller),
+                          )
+                        : Image.asset(
+                            'assets/images/vinyasa_splash.webp',
+                            fit: BoxFit.contain,
+                            errorBuilder: (_, _, _) => Container(
+                              width: 520,
+                              height: 620,
+                              decoration: BoxDecoration(
+                                color: VinyasaColors.obsidian,
+                                border: Border.all(
+                                  color: VinyasaColors.brushedSteel,
+                                  width: 2,
+                                ),
+                              ),
+                              child: const Center(
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.architecture_rounded,
+                                      size: 96,
+                                      color: VinyasaColors.glacialSteel,
+                                    ),
+                                    SizedBox(height: 18),
+                                    Text(
+                                      'VINYASA',
+                                      style: TextStyle(
+                                        color: VinyasaColors.platinum,
+                                        letterSpacing: 10,
+                                        fontSize: 42,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    SizedBox(height: 8),
+                                    Text(
+                                      'BEYOND THE BLUEPRINT',
+                                      style: TextStyle(
+                                        color: VinyasaColors.glacialSteel,
+                                        letterSpacing: 4,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
                   ),
                 ),
               ),
-          ],
-        ),
+            ),
+          );
+          return SizedBox.expand(child: content);
+        },
       ),
     );
   }

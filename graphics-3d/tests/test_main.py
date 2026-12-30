@@ -7,7 +7,8 @@ from pathlib import Path
 import numpy as np
 import trimesh
 import pytest
-from shapely.geometry import Polygon
+from shapely.geometry import LineString, Polygon, box, mapping
+from shapely.ops import unary_union
 
 GRAPHICS_DIR = Path(__file__).resolve().parents[1]
 MAIN_SCRIPT = GRAPHICS_DIR / "src" / "main.py"
@@ -22,7 +23,7 @@ from land_model import (
     geometry_from_mapping,
 )
 from main import generate_land_model
-from land_model import create_3d_land, export_3d_land
+from land_model import create_3d_land, export_3d_land, export_3d_scene
 import main as main_module
 
 IRREGULAR_BOUNDARY = [
@@ -190,10 +191,10 @@ def test_layout_scene_exports_plots_road_and_common_area(tmp_path: Path) -> None
                     {
                         "common_area_id": "PARK_001",
                         "type": "park",
-                        "area": 4,
+                        "area": 16,
                         "geometry": {
                             "type": "Polygon",
-                            "coordinates": [[[0, 0], [4, 0], [4, 2], [0, 2], [0, 0]]],
+                            "coordinates": [[[0, 0], [4, 0], [4, 4], [0, 4], [0, 0]]],
                         },
                     }
                 ],
@@ -232,9 +233,12 @@ def test_layout_scene_exports_plots_road_and_common_area(tmp_path: Path) -> None
         "PLOT_001",
         "PLOT_001_BOUNDARY",
         "PLOT_001_BUILDING",
+        "PLOT_001_BUILDING_ROOF",
         "ROAD_001",
         "PARK_001",
         "SETBACK",
+        "PROCEDURAL_TREES",
+        "PROCEDURAL_TREE_TRUNKS",
     } <= set(scene.geometry)
 
     land_mesh = scene.geometry["LAND"]
@@ -255,6 +259,9 @@ def test_layout_scene_exports_plots_road_and_common_area(tmp_path: Path) -> None
     assert building_mesh.bounds[0, :2] == pytest.approx([4.48, 0.48])
     assert building_mesh.bounds[1, :2] == pytest.approx([7.52, 3.52])
     assert building_mesh.volume < plot_mesh.area * 3
+    roof_mesh = scene.geometry["PLOT_001_BUILDING_ROOF"]
+    assert roof_mesh.bounds[1, 2] > building_mesh.bounds[1, 2]
+    assert roof_mesh.visual.material.name == "LANDGEN_PBR_ROOF"
     assert plot_boundary_mesh.area > 0
     assert plot_boundary_mesh.bounds[0, 2] > plot_mesh.bounds[0, 2]
     assert plot_boundary_mesh.visual.material.baseColorFactor.tolist() == PLOT_BOUNDARY_COLOR
@@ -270,6 +277,12 @@ def test_layout_scene_exports_plots_road_and_common_area(tmp_path: Path) -> None
         park_mesh,
         setback_mesh,
     ))
+    assert scene.geometry["PROCEDURAL_TREES"].visual.material.name == (
+        "LANDGEN_PBR_TREE_CROWNS"
+    )
+    assert scene.geometry["PROCEDURAL_TREE_TRUNKS"].visual.material.name == (
+        "LANDGEN_PBR_TREE_TRUNKS"
+    )
 
 
 def test_bulk_layouts_preserve_plots_and_batch_boundaries_and_buildings() -> None:
@@ -303,8 +316,9 @@ def test_bulk_layouts_preserve_plots_and_batch_boundaries_and_buildings() -> Non
     assert scene.geometry["PLOT_BOUNDARIES"].area == pytest.approx(257 * 0.2175)
     inset_dimension = 0.8 - (2 * 0.8 * 0.12)
     assert scene.geometry["BUILDING_MASSES"].volume == pytest.approx(
-        257 * inset_dimension**2 * 3
+        257 * inset_dimension**2 * 2.55
     )
+    assert "BUILDING_ROOFS" in scene.geometry
 
 
 def test_surface_triangulation_preserves_polygon_holes() -> None:
@@ -411,3 +425,141 @@ def test_export_3d_land_does_not_mutate_source_mesh(tmp_path: Path) -> None:
         material_before,
     )
     np.testing.assert_array_equal(mesh.bounds, bounds_before)
+
+
+def test_layout_scene_adds_context_meshes_camera_and_pbr_metadata() -> None:
+    land = Polygon([(0, 0), (12, 0), (12, 12), (0, 12)])
+    road = {
+        "geometry": {
+            "type": "Polygon",
+            "coordinates": [[[0, 5], [12, 5], [12, 7], [0, 7], [0, 5]]],
+        }
+    }
+    common = [{
+        "common_area_id": "PARK_001",
+        "type": "park",
+        "geometry": {
+            "type": "Polygon",
+            "coordinates": [[[1, 7], [5, 7], [5, 11], [1, 11], [1, 7]]],
+        },
+    }]
+
+    scene = create_layout_scene(land, [], road, common)
+
+    assert {
+        "ROAD_CURBS",
+        "ROAD_MARKINGS",
+        "PROCEDURAL_TREES",
+        "PROCEDURAL_TREE_TRUNKS",
+    } <= set(scene.geometry)
+    assert scene.metadata["model_bounds"]["min"]
+    assert scene.metadata["camera"]["target"]
+    assert scene.geometry["ROAD_CURBS"].metadata["pbr_roughness"] == 0.55
+    assert not np.array_equal(
+        scene.geometry["PROCEDURAL_TREES"].visual.material.baseColorFactor,
+        scene.geometry["PROCEDURAL_TREE_TRUNKS"].visual.material.baseColorFactor,
+    )
+
+
+def test_layout_scene_renders_the_supplied_connected_road_network(
+    tmp_path: Path,
+) -> None:
+    land = Polygon([(0, 0), (20, 0), (20, 12), (0, 12)])
+    road_geometry = unary_union([box(0, 5, 20, 7), box(9, 0, 11, 12)])
+    road_network = {
+        "configuration": "grid",
+        "connected": True,
+        "entrance": {
+            "coordinates": [0, 6],
+            "status": "proposed",
+            "external_public_road_verified": False,
+        },
+        "segments": [
+            {
+                "road_type": "primary_access",
+                "centerline": mapping(LineString([(0, 6), (20, 6)])),
+            },
+            {
+                "road_type": "secondary",
+                "centerline": mapping(LineString([(10, 0), (10, 12)])),
+            },
+        ],
+    }
+
+    scene = create_layout_scene(
+        land,
+        [],
+        {"geometry": mapping(road_geometry)},
+        [],
+        road_network=road_network,
+    )
+
+    road_mesh = scene.geometry["ROAD_001"]
+    np.testing.assert_allclose(
+        road_mesh.bounds[:, :2],
+        [[0, 0], [20, 12]],
+        atol=1e-8,
+    )
+    assert {"ROAD_CURBS", "ROAD_MARKINGS"} <= set(scene.geometry)
+    assert scene.metadata["road_network"]["configuration"] == "grid"
+    assert scene.metadata["road_network"]["connected"] is True
+    assert scene.metadata["road_network"]["road_types"] == [
+        "primary_access",
+        "secondary",
+    ]
+    output_path = tmp_path / "connected-road-network.glb"
+    export_3d_scene(scene, output_path)
+    exported_scene = trimesh.load(output_path, force="scene")
+    assert {"ROAD_001", "ROAD_CURBS", "ROAD_MARKINGS"} <= set(
+        exported_scene.geometry
+    )
+
+
+def test_conceptual_building_has_stepped_massing_and_roofs(tmp_path: Path) -> None:
+    land = Polygon([(0, 0), (10, 0), (10, 10), (0, 10)])
+    scene = create_layout_scene(
+        land,
+        [{"plot_id": "PLOT_001", "boundary": [[2, 2], [8, 2], [8, 8], [2, 8]]}],
+        None,
+        [],
+        building_height=6,
+    )
+    building = scene.geometry["PLOT_001_BUILDING"]
+
+    assert building.metadata["conceptual_massing"] == "stepped"
+    assert building.metadata["normal_orientation"] == "outward"
+    assert building.bounds[1, 2] == pytest.approx(5.603)
+    assert scene.geometry["PLOT_001_BUILDING_ROOF"].bounds[1, 2] == pytest.approx(6.503)
+
+
+def test_large_layout_adds_trees_to_park_geometry() -> None:
+    plots = [
+        {
+            "plot_id": f"PLOT_{index:03d}",
+            "boundary": [
+                [float(index * 2), 0.0],
+                [float(index * 2 + 1), 0.0],
+                [float(index * 2 + 1), 1.0],
+                [float(index * 2), 1.0],
+            ],
+        }
+        for index in range(17)
+    ]
+    park = {
+        "common_area_id": "PARK_001",
+        "type": "park",
+        "geometry": {
+            "type": "Polygon",
+            "coordinates": [[[0, 10], [50, 10], [50, 50], [0, 50], [0, 10]]],
+        },
+    }
+
+    scene = create_layout_scene(
+        Polygon([(0, 0), (60, 0), (60, 60), (0, 60)]),
+        plots,
+        None,
+        [park],
+    )
+
+    assert "PROCEDURAL_TREES" in scene.geometry
+    assert len(scene.geometry["PROCEDURAL_TREES"].vertices) > 0

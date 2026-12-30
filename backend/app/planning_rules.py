@@ -599,13 +599,14 @@ def validate_configurable_constraints(
             failed = (
                 road.is_empty
                 or not road.is_valid
-                or plot_geometry.distance(road) > access_tolerance
+                or plot_geometry.boundary.intersection(road.boundary).length
+                <= access_tolerance
             )
             check(
                 "require_road_access",
                 failed,
-                f"Plot {index} does not have configured road access.",
-                f"Connect plot {index} to a road within {access_tolerance:g} metres.",
+                f"Plot {index} does not have direct road frontage.",
+                f"Provide plot {index} with a shared road-frontage edge longer than {access_tolerance:g} metres.",
             )
 
     if normalized.get("require_connected_roads"):
@@ -642,6 +643,10 @@ def validate_configurable_constraints(
             or not road.is_valid
             or bool(remaining_components)
             or not road.intersects(land.boundary)
+            or (
+                isinstance(layout.get("road_network"), dict)
+                and layout["road_network"].get("connected") is not True
+            )
         )
         check(
             "require_connected_roads",

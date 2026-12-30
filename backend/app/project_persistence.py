@@ -43,6 +43,7 @@ def _preferences(request: LandGenerationRequest) -> dict[str, object]:
         "plot_width": request.plot_width,
         "plot_length": request.plot_length,
         "road_width": float(request.road_width),
+        "road_network_preference": request.road_network_preference,
         "setback_distance": float(request.setback_distance),
         "open_space_percentage": float(request.open_space_percentage),
         "preferred_orientation": request.preferred_orientation,

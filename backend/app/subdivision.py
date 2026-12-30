@@ -1,12 +1,13 @@
 
 import json
 from collections.abc import Sequence
-from math import ceil, floor, isfinite
-from shapely.geometry import Polygon, box, mapping, shape
+from math import isfinite
+from shapely.geometry import LineString, Polygon, box, mapping, shape
 from shapely.ops import unary_union
 
 from landgen_ml.recommendation import (
     recommend_orientation,
+    score_candidate,
 )
 from app.planning_rules import (
     validate_configurable_constraints,
@@ -14,6 +15,7 @@ from app.planning_rules import (
 )
 from shapely.strtree import STRtree
 from app.layout_json import validate_layout_json
+from app.road_network import build_road_network, road_network_preferences
 
 
 def _validated_land(
@@ -458,8 +460,12 @@ def plan_roads_and_setbacks(
     boundary: list[tuple[float, float]],
     road_width: float,
     setback_distance: float,
+    *,
+    plot_width: float | None = None,
+    plot_length: float | None = None,
+    road_network_preference: str = "spine",
 ) -> dict:
-    """Calculate a basic internal road and setback layout."""
+    """Calculate a connected proposed road network and setback layout."""
 
     if not isfinite(road_width) or not isfinite(setback_distance):
         raise ValueError("Road width and setback must be finite.")
@@ -472,25 +478,25 @@ def plan_roads_and_setbacks(
 
     land = _validated_land(boundary)
 
-    min_x, min_y, max_x, max_y = land.bounds
-
-    # Apply setback inside the land boundary
     buildable_land = land.buffer(-setback_distance)
 
     if buildable_land.is_empty:
         raise ValueError("Setback leaves no buildable land.")
 
-    # Create a horizontal road through the land centre
-    centre_y = (min_y + max_y) / 2
+    min_x, min_y, max_x, max_y = land.bounds
+    short_extent = min(max_x - min_x, max_y - min_y)
+    resolved_plot_width = plot_width or max(road_width, short_extent / 4)
+    resolved_plot_length = plot_length or max(road_width, short_extent / 4)
+    road_network = build_road_network(
+        land,
+        road_width,
+        setback_distance,
+        resolved_plot_width,
+        resolved_plot_length,
+        road_network_preference,
+    )
+    road = road_network["geometry"]
 
-    road = box(
-        min_x,
-        centre_y - road_width / 2,
-        max_x,
-        centre_y + road_width / 2,
-    ).intersection(land)
-
-    # Remove road from the buildable area
     available_land = buildable_land.difference(road)
 
     return {
@@ -501,11 +507,12 @@ def plan_roads_and_setbacks(
         "buildable_area": float(buildable_land.area),
         "available_plot_area": float(available_land.area),
         "road_geometry": road,
+        "road_network": road_network,
         "available_geometry": available_land,
     }
 
 
-def subdivide_land_with_roads_and_setbacks(
+def _subdivide_single_road_network(
     boundary: Sequence[tuple[float | int, float | int]],
     plot_width: float,
     plot_length: float,
@@ -521,12 +528,21 @@ def subdivide_land_with_roads_and_setbacks(
     maximum_plot_count: int | None = None,
     planning_constraints: dict | None = None,
     optimization_objective: str = "balanced_development",
+    road_network_preference: str = "spine",
+    candidate_limit: int | None = None,
 ) -> dict:
-    """Generate non-overlapping rectangular plots in the available land."""
+    """Generate one validated topology of non-overlapping accessible plots."""
     plot_width, plot_length = _validated_dimensions(plot_width, plot_length)
 
     land = _validated_land(boundary)
-    layout = plan_roads_and_setbacks(boundary, road_width, setback_distance)
+    layout = plan_roads_and_setbacks(
+        boundary,
+        road_width,
+        setback_distance,
+        plot_width=plot_width,
+        plot_length=plot_length,
+        road_network_preference=road_network_preference,
+    )
     available_geometry = layout["available_geometry"]
 
     if not isfinite(open_space_percentage):
@@ -629,108 +645,203 @@ def subdivide_land_with_roads_and_setbacks(
             return []
 
         min_x, min_y, max_x, max_y = available.bounds
-        if (planning_constraints or {}).get("require_road_access") is True:
-            road_geometry = layout["road_geometry"]
-            if road_geometry.is_empty:
+        road_geometry = layout["road_geometry"]
+        if road_geometry.is_empty:
+            return []
+        road_boundary = road_geometry.boundary
+        tolerance = float(
+            (planning_constraints or {}).get("road_access_tolerance", 1e-6)
+        )
+        road_parts = [
+            polygon
+            for segment in layout["road_network"]["segments"]
+            for polygon in (
+                list(segment["geometry"].geoms)
+                if hasattr(segment["geometry"], "geoms")
+                else [segment["geometry"]]
+            )
+            if not polygon.is_empty
+        ]
+
+        def free_intervals(low, high, blocked):
+            intervals = []
+            cursor = low
+            for start, end in sorted(blocked):
+                start = max(start, low)
+                end = min(end, high)
+                if end <= cursor + 1e-8:
+                    continue
+                if start > cursor + 1e-8:
+                    intervals.append((cursor, start))
+                cursor = max(cursor, end)
+            if cursor < high - 1e-8:
+                intervals.append((cursor, high))
+            return intervals
+
+        def tiled_positions(low, high, size):
+            if high - low < size - 1e-8:
                 return []
-            tolerance = float(
-                (planning_constraints or {}).get("road_access_tolerance", 1e-6)
-            )
-            road_parts = (
-                list(road_geometry.geoms)
-                if hasattr(road_geometry, "geoms")
-                else [road_geometry]
-            )
+            values = set()
+            position = low
+            while position + size <= high + 1e-8:
+                values.add(position)
+                position += size
+            position = high - size
+            while position >= low - 1e-8:
+                values.add(position)
+                position -= size
+            return sorted(values)
 
-            def positions(low, high, size, origins):
-                result = set()
-                for origin in origins:
-                    first = ceil((low - origin - 1e-9) / size)
-                    last = floor((high - size - origin + 1e-9) / size)
-                    for step in range(first, last + 1):
-                        result.add(round(origin + step * size, 10))
-                return sorted(result)
+        def blocked_ranges(geometry, axis):
+            if geometry.is_empty:
+                return []
+            parts = (
+                list(geometry.geoms)
+                if hasattr(geometry, "geoms")
+                else [geometry]
+            )
+            return [
+                (part.bounds[axis], part.bounds[axis + 2])
+                for part in parts
+                if not part.is_empty and part.area > 1e-8
+            ]
 
-            x_origins = [min_x, max_x - width]
-            y_origins = [min_y, max_y - length]
-            for road_part in road_parts:
-                road_min_x, road_min_y, road_max_x, road_max_y = road_part.bounds
-                x_origins.extend((road_min_x - width, road_max_x))
-                y_origins.extend((road_min_y - length, road_max_y))
-            x_positions = positions(min_x, max_x, width, x_origins)
-            y_positions = positions(min_y, max_y, length, y_origins)
-            accessible_candidates = {}
-            for y1 in y_positions:
-                for x1 in x_positions:
-                    candidate = box(x1, y1, x1 + width, y1 + length)
+        accessible_candidates = {}
+        for road_part in road_parts:
+            road_min_x, road_min_y, road_max_x, road_max_y = road_part.bounds
+            road_is_horizontal = (
+                road_max_x - road_min_x >= road_max_y - road_min_y
+            )
+            if road_is_horizontal:
+                adjacent_rows = (
+                    road_min_y - length,
+                    road_max_y,
+                )
+                for y1 in adjacent_rows:
                     if (
-                        available.covers(candidate)
-                        and candidate.distance(road_geometry) <= tolerance
+                        y1 < min_y - tolerance
+                        or y1 + length > max_y + tolerance
                     ):
-                        accessible_candidates[candidate.bounds] = candidate
-
-            plots = []
-            occupied = []
-            for candidate in sorted(
-                accessible_candidates.values(),
-                key=lambda polygon: (polygon.bounds[1], polygon.bounds[0]),
-            ):
-                if any(
-                    candidate.intersection(existing).area > 1e-8
-                    for existing in occupied
+                        continue
+                    strip = box(
+                        min_x,
+                        y1 + 1e-8,
+                        max_x,
+                        y1 + length - 1e-8,
+                    )
+                    blocked = blocked_ranges(
+                        road_geometry.intersection(strip), 0
+                    )
+                    for left, right in free_intervals(
+                        max(min_x, road_min_x),
+                        min(max_x, road_max_x),
+                        blocked,
+                    ):
+                        candidate_positions = (
+                            (x1, y1)
+                            for x1 in tiled_positions(left, right, width)
+                        )
+                        for x1, y1 in candidate_positions:
+                            candidate = box(x1, y1, x1 + width, y1 + length)
+                            frontage = candidate.boundary.intersection(road_boundary).length
+                            if available.covers(candidate) and frontage > tolerance:
+                                accessible_candidates[candidate.bounds] = candidate
+                                if (
+                                    candidate_limit is not None
+                                    and len(accessible_candidates) >= candidate_limit
+                                ):
+                                    break
+                        if (
+                            candidate_limit is not None
+                            and len(accessible_candidates) >= candidate_limit
+                        ):
+                            break
+                if (
+                    candidate_limit is not None
+                    and len(accessible_candidates) >= candidate_limit
                 ):
-                    continue
-                plot_id = f"PLOT_{len(plots) + 1:03d}"
-                coordinates = [
-                    [float(x), float(y)]
-                    for x, y in list(candidate.exterior.coords)[:-1]
-                ]
-                plots.append(
-                    (
-                        candidate,
-                        {
-                            "plot_id": plot_id,
-                            "width": float(width),
-                            "length": float(length),
-                            "area": float(candidate.area),
-                            "perimeter": float(candidate.length),
-                            "boundary": coordinates,
-                        },
-                    )
+                    break
+            else:
+                adjacent_columns = (
+                    road_min_x - width,
+                    road_max_x,
                 )
-                occupied.append(candidate)
-            return plots
+                for x1 in adjacent_columns:
+                    if (
+                        x1 < min_x - tolerance
+                        or x1 + width > max_x + tolerance
+                    ):
+                        continue
+                    strip = box(
+                        x1 + 1e-8,
+                        min_y,
+                        x1 + width - 1e-8,
+                        max_y,
+                    )
+                    blocked = blocked_ranges(
+                        road_geometry.intersection(strip), 1
+                    )
+                    for low, high in free_intervals(
+                        max(min_y, road_min_y),
+                        min(max_y, road_max_y),
+                        blocked,
+                    ):
+                        for y1 in tiled_positions(low, high, length):
+                            candidate = box(x1, y1, x1 + width, y1 + length)
+                            frontage = candidate.boundary.intersection(road_boundary).length
+                            if available.covers(candidate) and frontage > tolerance:
+                                accessible_candidates[candidate.bounds] = candidate
+                                if (
+                                    candidate_limit is not None
+                                    and len(accessible_candidates) >= candidate_limit
+                                ):
+                                    break
+                        if (
+                            candidate_limit is not None
+                            and len(accessible_candidates) >= candidate_limit
+                        ):
+                            break
+                if (
+                    candidate_limit is not None
+                    and len(accessible_candidates) >= candidate_limit
+                ):
+                    break
 
-        columns = int((max_x - min_x + 1e-9) // width)
-        rows = int((max_y - min_y + 1e-9) // length)
+        candidates = sorted(
+            accessible_candidates.values(),
+            key=lambda polygon: (polygon.bounds[1], polygon.bounds[0]),
+        )
+        candidate_tree = STRtree(candidates)
+        accepted = set()
         plots = []
-
-        for row in range(rows):
-            for column in range(columns):
-                x1 = min_x + column * width
-                y1 = min_y + row * length
-                candidate = box(x1, y1, x1 + width, y1 + length)
-                if not available.covers(candidate):
-                    continue
-
-                plot_id = f"PLOT_{len(plots) + 1:03d}"
-                coordinates = [
-                    [float(x), float(y)]
-                    for x, y in list(candidate.exterior.coords)[:-1]
-                ]
-                plots.append(
-                    (
-                        candidate,
-                        {
-                            "plot_id": plot_id,
-                            "width": float(width),
-                            "length": float(length),
-                            "area": float(candidate.area),
-                            "perimeter": float(candidate.length),
-                            "boundary": coordinates,
-                        },
-                    )
+        for candidate_index, candidate in enumerate(candidates):
+            overlapping_indices = candidate_tree.query(candidate)
+            if any(
+                int(existing_index) in accepted
+                and candidate.intersection(candidates[int(existing_index)]).area
+                > 1e-8
+                for existing_index in overlapping_indices
+            ):
+                continue
+            plot_id = f"PLOT_{len(plots) + 1:03d}"
+            coordinates = [
+                [float(x), float(y)]
+                for x, y in list(candidate.exterior.coords)[:-1]
+            ]
+            plots.append(
+                (
+                    candidate,
+                    {
+                        "plot_id": plot_id,
+                        "width": float(width),
+                        "length": float(length),
+                        "area": float(candidate.area),
+                        "perimeter": float(candidate.length),
+                        "boundary": coordinates,
+                    },
                 )
+            )
+            accepted.add(candidate_index)
         return plots
 
     normal_plots = generate_plots(plot_width, plot_length)
@@ -820,6 +931,7 @@ def subdivide_land_with_roads_and_setbacks(
                 "achieved_open_space_percentage": achieved_open_space,
                 "land_geometry": land,
                 "road_geometry": layout["road_geometry"],
+                "road_network": layout["road_network"],
             },
             planning_constraints,
         )
@@ -853,6 +965,11 @@ def subdivide_land_with_roads_and_setbacks(
             "land_area": float(land.area),
             "available_area": float(available.area),
             "road_area": float(layout["road_area"]),
+            "road_accessibility_percentage": (
+                validation["road_accessible_plots"] / len(candidate_data) * 100
+                if candidate_data
+                else 0.0
+            ),
             "achieved_open_space_percentage": achieved_open_space,
             "requested_open_space_percentage": float(open_space_percentage),
             "requested_plot_count": requested_plot_count,
@@ -1046,8 +1163,158 @@ def subdivide_land_with_roads_and_setbacks(
         "ml_recommendation": ml_recommendation,
         "plots": plots,
         "road_geometry": layout["road_geometry"],
+        "road_network": layout["road_network"],
         "available_geometry": available,
     }
+
+
+def subdivide_land_with_roads_and_setbacks(
+    boundary: Sequence[tuple[float | int, float | int]],
+    plot_width: float,
+    plot_length: float,
+    road_width: float,
+    setback_distance: float,
+    open_space_percentage: float = 0.0,
+    preferred_orientation: str = "auto",
+    requested_plot_count: int | None = None,
+    land_type: str | None = None,
+    government_rule_set: str | None = None,
+    planning_area: str | None = None,
+    minimum_plot_count: int | None = None,
+    maximum_plot_count: int | None = None,
+    planning_constraints: dict | None = None,
+    optimization_objective: str = "balanced_development",
+    road_network_preference: str = "auto",
+    candidate_limit: int | None = None,
+) -> dict:
+    """Evaluate connected road-network topologies and select a feasible layout."""
+    land = _validated_land(boundary)
+    preferences = road_network_preferences(land, road_network_preference)
+    candidates = []
+    failures = []
+    for preference in preferences:
+        try:
+            layout = _subdivide_single_road_network(
+                boundary,
+                plot_width,
+                plot_length,
+                road_width,
+                setback_distance,
+                open_space_percentage=open_space_percentage,
+                preferred_orientation=preferred_orientation,
+                requested_plot_count=requested_plot_count,
+                land_type=land_type,
+                government_rule_set=government_rule_set,
+                planning_area=planning_area,
+                minimum_plot_count=minimum_plot_count,
+                maximum_plot_count=maximum_plot_count,
+                planning_constraints=planning_constraints,
+                optimization_objective=optimization_objective,
+                road_network_preference=preference,
+                candidate_limit=candidate_limit,
+            )
+        except (ValueError, RuntimeError) as error:
+            failures.append(str(error))
+            continue
+
+        selected_metrics = layout["optimization_metrics"][
+            f"{layout['orientation']}_candidate_metrics"
+        ]
+        score_input = {
+            "is_valid": selected_metrics["is_valid"],
+            "land_area": layout["land_area"],
+            "available_area": layout["buildable_area"],
+            "road_area": layout["road_area"],
+            "total_plot_area": layout["total_plot_area"],
+            "total_plots": layout["total_plots"],
+            "plot_width": layout["plot_width"],
+            "plot_length": layout["plot_length"],
+            "requested_plot_width": layout["requested_plot_width"],
+            "requested_plot_length": layout["requested_plot_length"],
+            "requested_open_space_percentage": layout[
+                "requested_open_space_percentage"
+            ],
+            "achieved_open_space_percentage": layout[
+                "achieved_open_space_percentage"
+            ],
+            "requested_plot_count": requested_plot_count,
+            "boundary_fit": selected_metrics["boundary_fit"],
+            "layout_compactness": selected_metrics["layout_compactness"],
+            "road_accessibility_percentage": selected_metrics[
+                "road_accessibility_percentage"
+            ],
+            "infrastructure_area": (
+                layout["road_area"]
+                + layout["park_area"]
+                + layout["setback_only_area"]
+            ),
+        }
+        try:
+            recommendation = score_candidate(
+                score_input,
+                optimization_objective,
+            )
+        except ValueError as error:
+            failures.append(str(error))
+            continue
+        candidates.append(
+            {
+                "layout": layout,
+                "score": recommendation["score"],
+                "features": recommendation["features"],
+                "network_preference": preference,
+                "metrics": {
+                    "plot_count": layout["total_plots"],
+                    "plot_area": layout["total_plot_area"],
+                    "road_area": layout["road_area"],
+                    "infrastructure_area": score_input["infrastructure_area"],
+                    "road_accessibility_percentage": selected_metrics[
+                        "road_accessibility_percentage"
+                    ],
+                    "buildable_utilization_percentage": layout[
+                        "buildable_utilization_percentage"
+                    ],
+                },
+            }
+        )
+
+    if not candidates:
+        details = "; ".join(dict.fromkeys(failures))[:800]
+        suffix = f" Details: {details}" if details else ""
+        raise ValueError(
+            "No feasible connected road network can provide the requested layout."
+            + suffix
+        )
+
+    candidates.sort(
+        key=lambda item: (
+            item["score"],
+            item["metrics"]["buildable_utilization_percentage"],
+            item["metrics"]["plot_count"],
+            -item["metrics"]["road_area"],
+        ),
+        reverse=True,
+    )
+    selected = candidates[0]["layout"]
+    selected["road_network"]["preference"] = road_network_preference
+    selected["road_network_alternatives"] = [
+        {
+            "rank": rank,
+            "preference": item["network_preference"],
+            "configuration": item["layout"]["road_network"]["configuration"],
+            "objective_score": item["score"],
+            "features": item["features"],
+            "metrics": item["metrics"],
+        }
+        for rank, item in enumerate(candidates, start=1)
+    ]
+    selected["road_network_recommendation"] = {
+        "method": "objective_weighted_utility_after_geometry_validation",
+        "optimization_objective": optimization_objective,
+        "selected_configuration": selected["road_network"]["configuration"],
+        "ranked_alternatives": selected["road_network_alternatives"],
+    }
+    return selected
 
 
 def _validated_dimensions(width: float, length: float) -> tuple[float, float]:
@@ -1083,6 +1350,7 @@ def _validate_layout_geometry(
     seen_ids = set()
     polygons = []
     total_plot_area = 0.0
+    accessible_plots = 0
     tolerance = 1e-8
 
     for plot_data in plots:
@@ -1128,6 +1396,15 @@ def _validate_layout_geometry(
             errors.append(f"{plot_id}: Plot overlaps the setback.")
         if plot.intersection(common_area).area > tolerance:
             errors.append(f"{plot_id}: Plot overlaps a common area.")
+        frontage_length = (
+            0.0
+            if road.is_empty
+            else plot.boundary.intersection(road.boundary).length
+        )
+        if frontage_length <= tolerance:
+            errors.append(f"{plot_id}: Plot has no direct road frontage.")
+        else:
+            accessible_plots += 1
 
         bounds = plot.bounds
         if (
@@ -1166,6 +1443,7 @@ def _validate_layout_geometry(
         "errors": errors,
         "total_plot_area": total_plot_area,
         "total_plots_checked": len(polygons),
+        "road_accessible_plots": accessible_plots,
     }
 
 
@@ -1210,6 +1488,7 @@ def regenerate_land_layout(
     maximum_plot_count: int | None = None,
     planning_constraints: dict | None = None,
     optimization_objective: str = "balanced_development",
+    road_network_preference: str = "auto",
 ) -> dict:
     """Regenerate and validate a complete layout from the original boundary."""
     plot_width, plot_length = _validated_dimensions(plot_width, plot_length)
@@ -1236,6 +1515,7 @@ def regenerate_land_layout(
         maximum_plot_count=maximum_plot_count,
         planning_constraints=planning_constraints,
         optimization_objective=optimization_objective,
+        road_network_preference=road_network_preference,
     )
 
     if requested_plot_count is not None:
@@ -1476,6 +1756,7 @@ def generate_mixed_size_layout(
     preferred_orientation: str = "auto",
     land_id: str | None = None,
     building_height: float | None = 4.0,
+    road_network_preference: str = "auto",
 ) -> dict:
     """Generate rectangular plots with multiple requested size categories."""
     land = _validated_land(boundary)
@@ -1492,15 +1773,40 @@ def generate_mixed_size_layout(
         setback_distance,
         open_space_percentage,
         preferred_orientation,
+        candidate_limit=max(
+            64, sum(int(category["quantity"]) for category in categories)
+        ),
+        road_network_preference=road_network_preference,
     )
 
     available = layout["available_geometry"]
     road = layout["road_geometry"]
+    road_boundary = road.boundary
     common_area = layout["park_geometry"]
     min_x, min_y, max_x, max_y = available.bounds
     occupied: list[Polygon] = []
     plots: list[dict] = []
-    step = 1.0
+    road_parts = [
+        polygon
+        for segment in layout["road_network"]["segments"]
+        for polygon in (
+            list(segment["geometry"].geoms)
+            if hasattr(segment["geometry"], "geoms")
+            else [segment["geometry"]]
+        )
+        if not polygon.is_empty
+    ]
+
+    def tiled_positions(low: float, high: float, size: float) -> list[float]:
+        if high - low < size - 1e-8:
+            return []
+        positions = []
+        position = low
+        while position + size <= high + 1e-8:
+            positions.append(position)
+            position += 1.0
+        positions.append(high - size)
+        return sorted(set(positions))
 
     for category in categories:
         width = float(category["width"])
@@ -1510,24 +1816,43 @@ def generate_mixed_size_layout(
         quantity = int(category["quantity"])
         for _ in range(quantity):
             placed = None
-            y = min_y
-            while y + length <= max_y + 1e-8 and placed is None:
-                x = min_x
-                while x + width <= max_x + 1e-8:
-                    candidate = box(x, y, x + width, y + length)
-                    if (
-                        available.covers(candidate)
-                        and not candidate.intersection(road).area
-                        and not candidate.intersection(common_area).area
-                        and all(
-                            candidate.intersection(existing).area <= 1e-8
-                            for existing in occupied
-                        )
-                    ):
-                        placed = candidate
-                        break
-                    x += step
-                y += step
+            candidate_positions = set()
+            for road_part in road_parts:
+                road_min_x, road_min_y, road_max_x, road_max_y = road_part.bounds
+                if road_max_x - road_min_x >= road_max_y - road_min_y:
+                    for y in (road_min_y - length, road_max_y):
+                        if y < min_y - 1e-6 or y + length > max_y + 1e-6:
+                            continue
+                        for x in tiled_positions(
+                            max(min_x, road_min_x),
+                            min(max_x, road_max_x),
+                            width,
+                        ):
+                            candidate_positions.add((x, y))
+                else:
+                    for x in (road_min_x - width, road_max_x):
+                        if x < min_x - 1e-6 or x + width > max_x + 1e-6:
+                            continue
+                        for y in tiled_positions(
+                            max(min_y, road_min_y),
+                            min(max_y, road_max_y),
+                            length,
+                        ):
+                            candidate_positions.add((x, y))
+
+            for x, y in sorted(candidate_positions, key=lambda point: (point[1], point[0])):
+                candidate = box(x, y, x + width, y + length)
+                frontage = candidate.boundary.intersection(road_boundary).length
+                if (
+                    available.covers(candidate)
+                    and frontage > 1e-6
+                    and all(
+                        candidate.intersection(existing).area <= 1e-8
+                        for existing in occupied
+                    )
+                ):
+                    placed = candidate
+                    break
 
             if placed is None:
                 raise ValueError(
@@ -1609,6 +1934,8 @@ def generate_mixed_size_layout(
             errors.append(f"{plot['plot_id']} extends outside the land boundary.")
         if not available.covers(polygon):
             errors.append(f"{plot['plot_id']} extends outside the available plot land.")
+        if polygon.boundary.intersection(road.boundary).length <= 1e-6:
+            errors.append(f"{plot['plot_id']} has no direct road frontage.")
     for index, first in enumerate(occupied):
         for second in occupied[index + 1 :]:
             if first.intersection(second).area > 1e-8:
@@ -1648,16 +1975,57 @@ def customize_layout_plot(
 
     old_polygon = Polygon(target["boundary"])
     center_x, center_y = old_polygon.centroid.x, old_polygon.centroid.y
-    customized = box(
-        center_x - width / 2,
-        center_y - length / 2,
-        center_x + width / 2,
-        center_y + length / 2,
-    )
+    road_value = layout_document.get("road", {}).get("geometry")
+    road = shape(road_value) if isinstance(road_value, dict) else Polygon()
+    frontage_edges = []
+    coordinates = list(old_polygon.exterior.coords)
+    for start, end in zip(coordinates, coordinates[1:]):
+        edge = LineString([start, end])
+        frontage = edge.intersection(road.boundary).length
+        if frontage > 1e-8:
+            frontage_edges.append((frontage, edge))
+    if not frontage_edges:
+        raise ValueError(
+            f"{plot_id} has no direct road frontage to preserve while resizing."
+        )
+    _, frontage_edge = max(frontage_edges, key=lambda item: item[0])
+    start, end = frontage_edge.coords[0], frontage_edge.coords[-1]
+    if abs(end[0] - start[0]) >= abs(end[1] - start[1]):
+        road_y = (start[1] + end[1]) / 2
+        if road_y <= center_y:
+            customized = box(
+                center_x - width / 2,
+                road_y,
+                center_x + width / 2,
+                road_y + length,
+            )
+        else:
+            customized = box(
+                center_x - width / 2,
+                road_y - length,
+                center_x + width / 2,
+                road_y,
+            )
+    else:
+        road_x = (start[0] + end[0]) / 2
+        if road_x <= center_x:
+            customized = box(
+                road_x,
+                center_y - length / 2,
+                road_x + width,
+                center_y + length / 2,
+            )
+        else:
+            customized = box(
+                road_x - width,
+                center_y - length / 2,
+                road_x,
+                center_y + length / 2,
+            )
     if not land.covers(customized):
         raise ValueError("Customized plot extends outside the land boundary.")
 
-    road_geometry = layout_document.get("road", {}).get("geometry")
+    road_geometry = road_value
     common_geometries = [
         item.get("geometry")
         for item in layout_document.get("common_areas", [])
@@ -1714,6 +2082,15 @@ def customize_layout_plot(
         unlocked_length = float(plot["length"])
         min_x, min_y, max_x, max_y = buildable.bounds
         placed: Polygon | None = None
+        if (
+            buildable.covers(unlocked_polygon)
+            and unlocked_polygon.boundary.intersection(road.boundary).length > 1e-8
+            and all(
+                unlocked_polygon.intersection(obstacle).area <= 1e-8
+                for obstacle in obstacles
+            )
+        ):
+            placed = unlocked_polygon
         y = min_y
         while y + unlocked_length <= max_y + 1e-8 and placed is None:
             x = min_x
@@ -1726,6 +2103,8 @@ def customize_layout_plot(
                 )
                 if (
                     buildable.covers(candidate)
+                    and candidate.boundary.intersection(road.boundary).length
+                    > 1e-8
                     and all(
                         candidate.intersection(obstacle).area <= 1e-8
                         for obstacle in obstacles
@@ -1820,6 +2199,29 @@ def export_land_layout_json(
             "area": float(road.area),
             "geometry": _geometry_to_json(road),
         },
+        "road_network": {
+            "preference": layout["road_network"].get("preference", "auto"),
+            "configuration": layout["road_network"]["configuration"],
+            "connected": bool(layout["road_network"]["connected"]),
+            "entrance": layout["road_network"]["entrance"],
+            "segments": [
+                {
+                    "road_id": segment["road_id"],
+                    "road_type": segment["road_type"],
+                    "width": float(segment["width"]),
+                    "area": float(segment["area"]),
+                    "centerline": _geometry_to_json(segment["centerline"]),
+                    "geometry": _geometry_to_json(segment["geometry"]),
+                }
+                for segment in layout["road_network"]["segments"]
+            ],
+        },
+        "road_network_alternatives": layout.get(
+            "road_network_alternatives", []
+        ),
+        "road_network_recommendation": layout.get(
+            "road_network_recommendation"
+        ),
         "setbacks": {
             "distance": float(layout["setback_distance"]),
             "area": float(setback_only.area),

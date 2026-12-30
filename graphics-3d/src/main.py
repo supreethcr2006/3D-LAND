@@ -54,6 +54,7 @@ def generate_land_model(input_filename, output_filename=None):
             land["extrusion_height"],
             land["building_height"],
             land["setbacks"],
+            land.get("road_network"),
         )
         mesh = None
     else:

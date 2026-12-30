@@ -99,8 +99,10 @@ def assert_generated_layout_matches_glb(response, artifact_directories):
     assert source["land_boundary"] == result["local_coordinates"]
     assert source["plots"] == layout["plots"]
     assert source["road"] == layout["road"]
+    assert source["road_network"] == layout["road_network"]
     assert source["setbacks"] == layout["setbacks"]
     assert source["common_areas"] == layout["common_areas"]
+    assert {"ROAD_CURBS", "ROAD_MARKINGS"} <= set(scene.geometry)
     recommendation = layout["ml_recommendation"]
     if recommendation is not None:
         assert recommendation["predicted_orientation"] == layout["selected_orientation"]
@@ -144,8 +146,21 @@ def assert_generated_layout_matches_glb(response, artifact_directories):
                 assert building_mesh.bounds[1, :2].tolist() == pytest.approx(
                     [polygon.bounds[2] - inset, polygon.bounds[3] - inset]
                 )
+                roof_height = layout["building_height"] * 0.15
                 assert building_mesh.bounds[:, 2].tolist() == pytest.approx(
-                    [building_base, building_base + layout["building_height"]]
+                    [
+                        building_base,
+                        building_base + layout["building_height"] - roof_height,
+                    ]
+                )
+                roof_mesh = scene.geometry[f"{building_name}_ROOF"]
+                assert roof_mesh.bounds[:, 2].tolist() == pytest.approx(
+                    [
+                        building_base
+                        + layout["building_height"]
+                        - roof_height,
+                        building_base + layout["building_height"],
+                    ]
                 )
             else:
                 assert "BUILDING_MASSES" in scene.geometry
@@ -199,7 +214,14 @@ def assert_generated_layout_matches_glb(response, artifact_directories):
     if layout["building_height"] is not None:
         building_mesh = scene.geometry.get("BUILDING_MASSES")
         if building_mesh is not None:
-            assert building_mesh.bounds[:, 2].tolist() == pytest.approx(
+            roof_mesh = scene.geometry.get("BUILDING_ROOFS")
+            model_bounds = [building_mesh.bounds]
+            if roof_mesh is not None:
+                model_bounds.append(roof_mesh.bounds)
+            assert [
+                min(bounds[0, 2] for bounds in model_bounds),
+                max(bounds[1, 2] for bounds in model_bounds),
+            ] == pytest.approx(
                 [
                     layout["extrusion_height"] + 0.003,
                     layout["extrusion_height"]

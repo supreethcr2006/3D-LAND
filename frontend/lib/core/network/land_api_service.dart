@@ -1,10 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import 'auth_session_service.dart';
+import 'api_config.dart' as api_config;
 
 const conceptualBuildingHeightMeters = 4.0;
 
@@ -45,6 +46,7 @@ class LandPlanningRequirements {
     this.roadWidth = 4,
     this.setbackDistance = 1,
     this.openSpacePercentage = 10,
+    this.roadNetworkPreference = 'auto',
     this.preferredOrientation = 'auto',
     this.planningMode = 'automatic',
     this.optimizationObjective = 'balanced_development',
@@ -66,6 +68,7 @@ class LandPlanningRequirements {
   final double roadWidth;
   final double setbackDistance;
   final double openSpacePercentage;
+  final String roadNetworkPreference;
   final String preferredOrientation;
   final String planningMode;
   final String optimizationObjective;
@@ -90,6 +93,7 @@ class LandPlanningRequirements {
     if (!_derivePlanningProfiles) 'road_width': roadWidth,
     if (!_derivePlanningProfiles) 'setback_distance': setbackDistance,
     if (!_derivePlanningProfiles) 'open_space_percentage': openSpacePercentage,
+    'road_network_preference': roadNetworkPreference,
     'preferred_orientation': preferredOrientation,
     'planning_mode': planningMode,
     'optimization_objective': optimizationObjective,
@@ -114,6 +118,7 @@ class LandPlanningRequirements {
   );
 
   LandPlanningRequirements copyWith({
+    String? roadNetworkPreference,
     String? preferredOrientation,
     String? planningMode,
     String? optimizationObjective,
@@ -123,6 +128,8 @@ class LandPlanningRequirements {
     roadWidth: roadWidth,
     setbackDistance: setbackDistance,
     openSpacePercentage: openSpacePercentage,
+    roadNetworkPreference:
+        roadNetworkPreference ?? this.roadNetworkPreference,
     preferredOrientation: preferredOrientation ?? this.preferredOrientation,
     planningMode: planningMode ?? this.planningMode,
     optimizationObjective: optimizationObjective ?? this.optimizationObjective,
@@ -230,6 +237,10 @@ class LandProject {
     this.description,
     this.location,
     this.intendedLandUse,
+    this.inputMethod,
+    this.selectedLayoutId,
+    this.createdAt,
+    this.updatedAt,
   });
 
   final String id;
@@ -238,6 +249,10 @@ class LandProject {
   final String? description;
   final String? location;
   final String? intendedLandUse;
+  final String? inputMethod;
+  final String? selectedLayoutId;
+  final DateTime? createdAt;
+  final DateTime? updatedAt;
 
   factory LandProject.fromJson(Map<String, dynamic> json) => LandProject(
     id: _string(json['id'], 'project id'),
@@ -249,6 +264,13 @@ class LandProject {
       json['intended_land_use'],
       'intended_land_use',
     ),
+    inputMethod: _nullableString(json['input_method'], 'input_method'),
+    selectedLayoutId: _optionalString(
+      json['selected_layout_id'],
+      'selected_layout_id',
+    ),
+    createdAt: _optionalDateTime(json['created_at'], 'created_at'),
+    updatedAt: _optionalDateTime(json['updated_at'], 'updated_at'),
   );
 }
 
@@ -304,26 +326,14 @@ class LandApiService {
        _downloadTimeout = downloadTimeout,
        _requireAuthenticatedMutations = requireAuthenticatedMutations;
 
-  static const _configuredUrl = String.fromEnvironment('LAND_API_BASE_URL');
-
   static Uri get configuredBaseUri {
-    if (_configuredUrl.isNotEmpty) {
-      final uri = Uri.tryParse(_configuredUrl);
-      if (uri == null ||
-          !{'http', 'https'}.contains(uri.scheme) ||
-          !uri.hasAuthority ||
-          uri.host.isEmpty ||
-          uri.userInfo.isNotEmpty) {
-        throw StateError(
-          'LAND_API_BASE_URL must be an absolute HTTP or HTTPS URL.',
-        );
-      }
-      return uri;
+    final uri = api_config.configuredApiUri;
+    if (uri.scheme == 'http' && !api_config.isLocalDevelopmentHost(uri.host)) {
+      throw StateError(
+        'LAND_API_BASE_URL must use HTTPS outside local development.',
+      );
     }
-    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-      return Uri.parse('http://10.0.2.2:8000');
-    }
-    return Uri.parse('http://localhost:8000');
+    return uri;
   }
 
   static final instance = LandApiService(
@@ -340,6 +350,22 @@ class LandApiService {
   final Duration _generationTimeout;
   final Duration _downloadTimeout;
   final bool _requireAuthenticatedMutations;
+
+  Future<bool> checkBackendHealth() async {
+    final response = await _getUri(
+      _baseUri.resolve('/health'),
+      timeout: const Duration(seconds: 5),
+    );
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      return false;
+    }
+    try {
+      final body = jsonDecode(response.body);
+      return body is Map && body['status'] == 'healthy';
+    } catch (_) {
+      return false;
+    }
+  }
 
   Future<String> _requireMutationToken() async {
     if (!_requireAuthenticatedMutations) return '';
@@ -457,6 +483,7 @@ class LandApiService {
     required double openSpacePercentage,
     double buildingHeight = conceptualBuildingHeightMeters,
     String preferredOrientation = 'auto',
+    String roadNetworkPreference = 'auto',
     String? projectId,
   }) async {
     if (projectId != null && _requireAuthenticatedMutations) {
@@ -469,6 +496,7 @@ class LandApiService {
       'setback_distance': setbackDistance,
       'open_space_percentage': openSpacePercentage,
       'building_height': buildingHeight,
+      'road_network_preference': roadNetworkPreference,
       'preferred_orientation': preferredOrientation,
       if (projectId != null) 'project_id': projectId,
     }, timeout: _generationTimeout);
@@ -632,6 +660,34 @@ class LandApiService {
     );
   }
 
+  Future<LandProject> updateProject({
+    required String projectId,
+    String? name,
+    String? description,
+    String? location,
+    String? intendedLandUse,
+  }) async {
+    final token = await _requireMutationToken();
+    final response = await _sendWithTimeout(
+      _client.patch(
+        _baseUri.resolve('/api/v1/projects/${Uri.encodeComponent(projectId)}'),
+        headers: {
+          'accept': 'application/json',
+          'content-type': 'application/json',
+          if (token.isNotEmpty) 'authorization': 'Bearer $token',
+        },
+        body: jsonEncode({
+          if (name != null) 'name': name,
+          if (description != null) 'description': description,
+          if (location != null) 'location': location,
+          if (intendedLandUse != null) 'intended_land_use': intendedLandUse,
+        }),
+      ),
+      _requestTimeout,
+    );
+    return LandProject.fromJson(_parseObjectResponse(response));
+  }
+
   Future<LandProject> _createProject({
     required String name,
     String? description,
@@ -680,6 +736,32 @@ class LandApiService {
       '/api/v1/projects/${Uri.encodeComponent(projectId)}',
     );
     return _parseObjectResponse(response);
+  }
+
+  Future<void> selectProjectLayout({
+    required String projectId,
+    required String layoutId,
+  }) async {
+    final token = await _requireMutationToken();
+    final response = await _sendWithTimeout(
+      _client.patch(
+        _baseUri.resolve(
+          '/api/v1/projects/${Uri.encodeComponent(projectId)}/layouts/'
+          '${Uri.encodeComponent(layoutId)}/select',
+        ),
+        headers: {
+          'accept': 'application/json',
+          if (token.isNotEmpty) 'authorization': 'Bearer $token',
+        },
+      ),
+      _requestTimeout,
+    );
+    final body = _parseObjectResponse(response);
+    if (body['selected_layout_id'] != layoutId) {
+      throw const LandApiException(
+        'The backend did not confirm the selected project layout.',
+      );
+    }
   }
 
   Future<List<LandProjectAsset>> listProjectAssets(String projectId) async {
@@ -954,6 +1036,16 @@ class LandApiService {
         if (!{'http', 'https'}.contains(uri.scheme) || !uri.hasAuthority) {
           throw const FormatException('Expected an HTTP(S) URL.');
         }
+        if (api_config.isLoopbackHost(uri.host) &&
+            !api_config.isLoopbackHost(_baseUri.host)) {
+          return Uri(
+            scheme: _baseUri.scheme,
+            host: _baseUri.host,
+            port: _baseUri.hasPort ? _baseUri.port : null,
+            path: uri.path,
+            query: uri.query.isEmpty ? null : uri.query,
+          );
+        }
         if (uri.scheme != _baseUri.scheme ||
             uri.host != _baseUri.host ||
             uri.port != _baseUri.port) {
@@ -989,6 +1081,14 @@ String? _nullableString(Object? value, String field) {
   if (value == null) return null;
   if (value is String) return value;
   throw FormatException('Invalid "$field".');
+}
+
+DateTime? _optionalDateTime(Object? value, String field) {
+  if (value == null) return null;
+  if (value is! String) throw FormatException('Invalid "$field".');
+  final parsed = DateTime.tryParse(value);
+  if (parsed == null) throw FormatException('Invalid "$field".');
+  return parsed;
 }
 
 int? _optionalInt(Object? value, String field) {

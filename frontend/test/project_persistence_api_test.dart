@@ -1,11 +1,14 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:landgen_3d/core/network/auth_session_service.dart';
 import 'package:landgen_3d/core/network/land_api_service.dart';
+import 'package:landgen_3d/core/theme/app_theme.dart';
+import 'package:landgen_3d/screens/projects/project_details_screen.dart';
 
 void main() {
   final backendUri = Uri.parse('http://127.0.0.1:8000');
@@ -304,6 +307,169 @@ void main() {
       expect(assets.single.fileName, 'survey.csv');
       expect(bytes, [1, 2, 3]);
       expect(requests, hasLength(2));
+    },
+  );
+
+  testWidgets(
+    'project details opens the selected saved layout with stored preferences',
+    (tester) async {
+      final service = LandApiService(
+        client: MockClient((request) async {
+          expect(request.headers['authorization'], 'Bearer saved-guest');
+          if (request.url.path == '/api/v1/projects/project-4') {
+            return http.Response(
+              jsonEncode({
+                'project': {
+                  'id': 'project-4',
+                  'name': 'Saved layout',
+                  'status': 'active',
+                  'selected_layout_id': 'layout-4',
+                },
+                'boundary': {
+                  'local_coordinates': [
+                    [0, 0],
+                    [20, 0],
+                    [20, 10],
+                    [0, 10],
+                    [0, 0],
+                  ],
+                },
+                'analysis': {},
+                'planning_preferences': {
+                  'plot_width': 10,
+                  'plot_length': 12,
+                  'road_width': 4,
+                  'setback_distance': 1,
+                  'open_space_percentage': 10,
+                  'preferred_orientation': 'normal',
+                  'planning_mode': 'professional',
+                  'optimization_objective': 'green_development',
+                  'requested_plot_count': 4,
+                  'minimum_plot_count': 2,
+                  'maximum_plot_count': 6,
+                  'min_plot_area': 80,
+                  'max_plot_area': 150,
+                },
+                'latest_layout': {
+                  'id': 'layout-4',
+                  'status': 'completed',
+                  'version': 3,
+                },
+              }),
+              200,
+            );
+          }
+          if (request.url.path == '/api/v1/projects/project-4/assets') {
+            return http.Response(jsonEncode({'assets': []}), 200);
+          }
+          if (request.url.path ==
+              '/api/v1/projects/project-4/layouts/layout-4') {
+            return http.Response(
+              jsonEncode({
+                'area': 200,
+                'perimeter': 60,
+                'local_coordinates': [
+                  [0, 0],
+                  [20, 0],
+                  [20, 10],
+                  [0, 10],
+                  [0, 0],
+                ],
+                'land_id': 'land-4',
+                'name': 'Saved layout',
+                'model_download_url':
+                    '/api/v1/projects/project-4/layouts/layout-4/model',
+                'classification': {'shape': 'rectangular'},
+                'layout': {
+                  'total_plots': 4,
+                  'plots': [
+                    {
+                      'plot_id': 'PLOT_001',
+                      'width': 10,
+                      'length': 12,
+                      'area': 120,
+                      'perimeter': 44,
+                      'boundary': [
+                        [0, 0],
+                        [10, 0],
+                        [10, 12],
+                        [0, 12],
+                        [0, 0],
+                      ],
+                    },
+                  ],
+                },
+                'project_id': 'project-4',
+                'layout_id': 'layout-4',
+                'layout_version': 3,
+              }),
+              200,
+            );
+          }
+          return http.Response('not found', 404);
+        }),
+        baseUri: backendUri,
+        accessTokenProvider: () async => 'saved-guest',
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: ProjectDetailsScreen(
+            project: const LandProject(
+              id: 'project-4',
+              name: 'Saved layout',
+              status: 'active',
+            ),
+            apiService: service,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('open-saved-layout-button')),
+        findsOneWidget,
+      );
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('open-saved-layout-button')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('open-saved-layout-button')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('vinyasa-studio-results')),
+        findsOneWidget,
+      );
+    },
+  );
+
+  test(
+    'selects a saved layout through the authenticated project endpoint',
+    () async {
+      final service = LandApiService(
+        client: MockClient((request) async {
+          expect(request.method, 'PATCH');
+          expect(
+            request.url.path,
+            '/api/v1/projects/project-4/layouts/layout-4/select',
+          );
+          expect(request.headers['authorization'], 'Bearer saved-guest');
+          return http.Response(
+            jsonEncode({'selected_layout_id': 'layout-4'}),
+            200,
+          );
+        }),
+        baseUri: backendUri,
+        accessTokenProvider: () async => 'saved-guest',
+        requireAuthenticatedMutations: true,
+      );
+
+      await service.selectProjectLayout(
+        projectId: 'project-4',
+        layoutId: 'layout-4',
+      );
     },
   );
 }

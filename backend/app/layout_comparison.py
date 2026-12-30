@@ -246,14 +246,35 @@ def compare_layouts(
             errors.append("Road overlaps open-space geometry.")
         if setbacks.intersection(open_spaces).area > _AREA_TOLERANCE:
             errors.append("Setback overlaps open-space geometry.")
+        if plots and (
+            road.is_empty
+            or not road.is_valid
+            or road.geom_type != "Polygon"
+            or not road.intersects(land.boundary)
+        ):
+            errors.append(
+                "Road network must be one connected geometry that reaches the land boundary."
+            )
 
         for plot_id, polygon in plots:
+            if (
+                road.is_empty
+                or polygon.boundary.intersection(road.boundary).length
+                <= _AREA_TOLERANCE
+            ):
+                errors.append(f"{plot_id} has no direct road frontage.")
             if polygon.intersection(road).area > _AREA_TOLERANCE:
                 errors.append(f"{plot_id} overlaps road geometry.")
             if polygon.intersection(setbacks).area > _AREA_TOLERANCE:
                 errors.append(f"{plot_id} overlaps setback geometry.")
             if polygon.intersection(open_spaces).area > _AREA_TOLERANCE:
                 errors.append(f"{plot_id} overlaps open-space geometry.")
+        road_accessible_plots = sum(
+            not road.is_empty
+            and polygon.boundary.intersection(road.boundary).length
+            > _AREA_TOLERANCE
+            for _, polygon in plots
+        )
         if plots:
             tree = STRtree([polygon for _, polygon in plots])
             for first_index, (first_id, first) in enumerate(plots):
@@ -331,6 +352,17 @@ def compare_layouts(
         errors.extend(constraint_validation["errors"])
 
         ml_recommendation = layout.get("ml_recommendation")
+        road_network = layout.get("road_network")
+        road_network_configuration = (
+            road_network.get("configuration")
+            if isinstance(road_network, dict)
+            else None
+        )
+        road_segments = (
+            road_network.get("segments", [])
+            if isinstance(road_network, dict)
+            else []
+        )
         orientation = layout.get(
             "selected_orientation", layout.get("orientation")
         )
@@ -368,6 +400,16 @@ def compare_layouts(
                     "total_plot_area": plot_area,
                     "unused_area": unused_area,
                     "total_plots": total_plots,
+                    "road_network_configuration": road_network_configuration,
+                    "road_segment_count": (
+                        len(road_segments) if isinstance(road_segments, list) else 0
+                    ),
+                    "road_accessible_plots": road_accessible_plots,
+                    "road_accessibility_percentage": (
+                        road_accessible_plots / total_plots * 100
+                        if total_plots
+                        else 0.0
+                    ),
                     "land_utilization_percentage": float(land_utilization),
                     "buildable_area": float(buildable.area),
                     "buildable_area_utilization_percentage": float(buildable_utilization),
